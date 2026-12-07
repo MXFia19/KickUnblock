@@ -19,11 +19,15 @@ release. Every push to `main` that changes the app publishes a new build there.
 - **Live titles and languages**: titles translated by Kick into the app language (can be
   turned off), and lives filtered by one or more languages, on Home, All lives and
   category pages.
-- **Player**: iOS player (fullscreen, Picture in Picture — also when you leave the app —
-  AirPlay, VOD speed, subtitles when Kick provides them, optionally turned on in the app
-  language), channel strip under the video (follow, viewers, live duration, category,
-  language), title and viewers refreshed every minute, "stream ended" notice, sleep
-  timer, maximum quality, share and open on kick.com.
+- **Player**: the app's own player, with controls over the video that hide while it
+  plays: play/pause, ±10 s (or double tap the left or right of the video), progress bar,
+  LIVE badge that catches up with the live, quality, VOD speed, subtitles when Kick
+  provides them (optionally turned on in the app language), pinch to fill the screen,
+  Picture in Picture — also when you leave the app — and AirPlay. Fullscreen turns the
+  iPhone to landscape even with rotation lock on, with the chat beside or over the video.
+  The iOS player is still available in Settings. Under the video: channel strip (follow,
+  viewers, live duration, category, language), title and viewers refreshed every minute,
+  "stream ended" notice, sleep timer, share and open on kick.com.
 - **Watch a live from the start**: plays the recording Kick makes during the live (you can
   seek in it) with the chat replayed in sync; "Back to live" at any time, and
   automatically at the end.
@@ -69,7 +73,7 @@ release. Every push to `main` that changes the app publishes a new build there.
   plain requests from the app (URLSession and its User-Agent) — it doesn't pretend to be
   a browser or the Kick app. If web.kick.com doesn't answer, lives come from kick.com's
   older `/stream/livestreams` list.
-- Video: the iOS player reads Kick's HLS streams directly (Amazon IVS for lives, the
+- Video: AVPlayer reads Kick's HLS streams directly (Amazon IVS for lives, the
   recordings listed by web.kick.com for VODs and "from the start", `clips.kick.com` for
   clips).
 - Chat: lives use Kick's Pusher connection with the key Kick gives its own website

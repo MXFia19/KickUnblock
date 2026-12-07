@@ -4,6 +4,7 @@ import UserNotifications
 
 @main
 struct KickUnblockApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -21,6 +22,14 @@ struct KickUnblockApp: App {
         .onChange(of: scenePhase) { phase in
             if phase == .background { LiveAlerts.schedule() }
         }
+    }
+}
+
+/// Sens de l'écran permis : le plein écran du lecteur maison impose le paysage.
+@MainActor
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        Rotation.mask
     }
 }
 

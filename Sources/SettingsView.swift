@@ -298,10 +298,13 @@ struct SettingsView: View {
             Toggle(isOn: $settings.autoCaptions) {
                 SettingLabel(title: L("Subtitles in the app language"), symbol: "captions.bubble.fill", color: .teal)
             }
+            Toggle(isOn: $settings.customPlayer) {
+                SettingLabel(title: L("KickUnblock player"), symbol: "play.rectangle.fill", color: .pink)
+            }
         } header: {
             Text(L("Playback"))
         } footer: {
-            Text(L("Turns on Kick's automatic subtitles when the stream has them in the app language."))
+            Text(L("Turns on Kick's automatic subtitles when the stream has them in the app language.") + "\n\n" + L("KickUnblock player: double tap the left or right of the video to go back or forward 10 seconds, pinch to fill the screen. Turn it off to use the iOS player."))
         }
         .listRowBackground(Theme.card)
     }

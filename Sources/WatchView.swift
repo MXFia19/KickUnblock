@@ -11,20 +11,41 @@ enum WatchSource: Hashable {
 
 /// Garde le lecteur pendant l'image dans l'image, même après avoir quitté
 /// son écran ; la vidéo s'arrête quand le PiP se ferme hors de l'écran.
-final class PiPKeeper: NSObject, AVPlayerViewControllerDelegate {
+/// Lecteur d'iOS (AVPlayerViewController) ou lecteur maison
+/// (AVPictureInPictureController).
+final class PiPKeeper: NSObject, AVPlayerViewControllerDelegate, AVPictureInPictureControllerDelegate {
     static let shared = PiPKeeper()
     private(set) var active = false
-    private var kept: AVPlayerViewController?
+    /// Contrôleur en PiP en premier, puis ce qui doit vivre avec lui.
+    private var kept: [AnyObject] = []
+
+    private func keep(_ objects: [AnyObject]) {
+        active = true
+        kept = objects
+    }
+
+    private func release(_ owner: AnyObject) {
+        guard kept.first === owner else { return }
+        active = false
+        kept = []
+    }
+
+    /// Autre vidéo ouverte : le PiP du lecteur maison se ferme.
+    func closePiP(except player: AVPlayer) {
+        guard let controller = kept.first as? AVPictureInPictureController,
+              controller.playerLayer.player !== player else { return }
+        controller.stopPictureInPicture()
+    }
+
+    // MARK: Lecteur d'iOS
 
     func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
-        active = true
-        kept = playerViewController
+        keep([playerViewController])
     }
 
     func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
-        active = false
         if playerViewController.view.window == nil { playerViewController.player?.pause() }
-        kept = nil
+        release(playerViewController)
     }
 
     func playerViewController(
@@ -32,6 +53,37 @@ final class PiPKeeper: NSObject, AVPlayerViewControllerDelegate {
         restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
     ) {
         completionHandler(playerViewController.view.window != nil)
+    }
+
+    // MARK: Lecteur maison
+
+    private func onScreen(_ controller: AVPictureInPictureController) -> Bool {
+        (controller.playerLayer.delegate as? UIView)?.window != nil
+    }
+
+    func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        var objects: [AnyObject] = [pictureInPictureController, pictureInPictureController.playerLayer]
+        if let view = pictureInPictureController.playerLayer.delegate as? UIView { objects.append(view) }
+        keep(objects)
+    }
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        failedToStartPictureInPictureWithError error: Error
+    ) {
+        release(pictureInPictureController)
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        if !onScreen(pictureInPictureController) { pictureInPictureController.playerLayer.player?.pause() }
+        release(pictureInPictureController)
+    }
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+    ) {
+        completionHandler(onScreen(pictureInPictureController))
     }
 }
 
@@ -61,12 +113,20 @@ struct VideoPlayerView: UIViewControllerRepresentable {
 /// Vidéo à lire, limitée à la qualité maximale des réglages.
 func makeItem(_ url: URL, maxHeight: Int = Settings.shared.maxQuality) -> AVPlayerItem {
     let item = AVPlayerItem(url: url)
-    if maxHeight > 0 {
-        item.preferredMaximumResolution = CGSize(width: Double(maxHeight) * 16 / 9, height: Double(maxHeight))
-        let rates: [Int: Double] = [1080: 8_000_000, 720: 4_500_000, 480: 2_000_000, 360: 1_000_000, 160: 400_000]
-        item.preferredPeakBitRate = rates[maxHeight] ?? 0
-    }
+    if maxHeight > 0 { applyQuality(maxHeight, to: item) }
     return item
+}
+
+/// Qualité maximale d'une vidéo, même en cours de lecture (0 : automatique).
+func applyQuality(_ maxHeight: Int, to item: AVPlayerItem) {
+    guard maxHeight > 0 else {
+        item.preferredMaximumResolution = .zero
+        item.preferredPeakBitRate = 0
+        return
+    }
+    item.preferredMaximumResolution = CGSize(width: Double(maxHeight) * 16 / 9, height: Double(maxHeight))
+    let rates: [Int: Double] = [1080: 8_000_000, 720: 4_500_000, 480: 2_000_000, 360: 1_000_000, 160: 400_000]
+    item.preferredPeakBitRate = rates[maxHeight] ?? 0
 }
 
 /// Lecteur avec la qualité maximale des réglages.
@@ -243,6 +303,8 @@ final class WatchModel: ObservableObject {
         }
         player.replaceCurrentItem(with: makeItem(url))
         rewound = false
+        // Vitesse choisie pour la rediffusion : le direct reprend à 1×.
+        player.defaultRate = 1
         player.play()
         applyCaptions()
     }
@@ -322,6 +384,7 @@ struct WatchView: View {
     @ObservedObject private var account = Account.shared
     @State private var wide = false
     @State private var webPage: WebPage?
+    @Environment(\.dismiss) private var dismiss
 
     private var isLive: Bool {
         if case .live = source { return true }
@@ -344,6 +407,10 @@ struct WatchView: View {
 
     private var chatShown: Bool { chatAvailable && settings.chatVisible }
 
+    /// Paysage sur iPhone avec le lecteur maison : plein écran, sans barre
+    /// de navigation ; ses boutons passent sur la vidéo.
+    private var immersive: Bool { wide && settings.customPlayer && Rotation.available }
+
     private var slug: String? {
         switch source {
         case .live(let s): return s
@@ -365,11 +432,17 @@ struct WatchView: View {
             .onAppear { wide = landscape }
             .onChange(of: landscape) { wide = $0 }
         }
+        .background {
+            if immersive { Color.black.ignoresSafeArea() }
+        }
         .pageBackground()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar { toolbar }
+        .toolbar(immersive ? .hidden : .automatic, for: .navigationBar)
+        .statusBarHidden(immersive)
+        .persistentSystemOverlays(immersive ? .hidden : .automatic)
         .task {
             let chatModel = chat
             model.onTick = { [weak chatModel] seconds in chatModel?.replay(at: seconds) }
@@ -383,8 +456,12 @@ struct WatchView: View {
         ) { note in
             model.itemEnded(note.object as? AVPlayerItem)
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            Rotation.deviceTurned()
+        }
         .onDisappear {
             chat.stop()
+            Rotation.release()
             if !PiPKeeper.shared.active { model.stop() }
         }
         .sheet(item: $webPage) { page in
@@ -468,7 +545,23 @@ struct WatchView: View {
         ZStack {
             Color.black
             if let player = model.player {
-                VideoPlayerView(player: player)
+                if settings.customPlayer {
+                    KickPlayerView(
+                        player: player,
+                        live: isLive,
+                        rewound: model.rewound,
+                        fullscreen: immersive,
+                        title: channelName,
+                        subtitle: videoTitle,
+                        onBack: { dismiss() },
+                        onBackToLive: { Task { await model.backToLive() } },
+                        onFullscreen: { Rotation.set(landscape: !wide) }
+                    ) {
+                        playerButtons
+                    }
+                } else {
+                    VideoPlayerView(player: player)
+                }
             } else if let error = model.error {
                 VStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -501,7 +594,8 @@ struct WatchView: View {
                     .padding(.vertical, 7)
                     .background(.black.opacity(0.75), in: Capsule())
                     .foregroundColor(.white)
-                    .padding(.top, 10)
+                    .padding(.top, immersive ? 50 : 10)
+                    .allowsHitTesting(false)
             }
         }
         .overlay(alignment: .topLeading) {
@@ -517,6 +611,7 @@ struct WatchView: View {
                         .foregroundColor(.white)
                 }
                 .padding(10)
+                .padding(.top, immersive ? 40 : 0)
             }
         }
     }
@@ -727,17 +822,100 @@ struct WatchView: View {
         return settings.chatVisible ? L("Hide chat") : L("Show chat")
     }
 
+    private func toggleChat() {
+        // Paysage : à côté → sur la vidéo → masqué ; portrait : affiché ou non.
+        if wide && settings.chatVisible {
+            settings.landscapeChat = settings.landscapeChat.next
+        } else {
+            settings.chatVisible.toggle()
+        }
+    }
+
+    /// Menu « … » : dans la barre de navigation, ou sur la vidéo en plein écran.
+    @ViewBuilder
+    private var moreItems: some View {
+        if immersive, isLive, model.player != nil, model.rewound || (model.channel?.isLive == true && !model.ended) {
+            Button {
+                Task {
+                    if model.rewound { await model.backToLive() } else { await model.watchFromStart() }
+                }
+            } label: {
+                Label(
+                    model.rewound ? L("Back to live") : L("Watch from the start"),
+                    systemImage: model.rewound ? "dot.radiowaves.left.and.right" : "backward.end.fill"
+                )
+            }
+            .disabled(model.switching)
+        }
+        if isLive, let slug {
+            Button {
+                multi.toggle(slug)
+            } label: {
+                Label(multi.contains(slug) ? L("Remove from multi-view") : L("Add to multi-view"), systemImage: "rectangle.grid.2x2")
+            }
+            .disabled(!multi.contains(slug) && multi.slugs.count >= MultiView.limit)
+        }
+        if account.signedIn, let slug {
+            Button {
+                webPage = WebPage.kick(KickAPI.segment(slug))
+            } label: {
+                Label(L("Subscribe or gift subs on kick.com"), systemImage: "star")
+            }
+        }
+        Menu {
+            Button(L("Off")) { model.setSleep(minutes: nil) }
+            ForEach([15, 30, 60, 90, 120], id: \.self) { minutes in
+                Button(L("%d min", minutes)) { model.setSleep(minutes: minutes) }
+            }
+        } label: {
+            Label(sleepLabel, systemImage: "moon.zzz")
+        }
+        if let url = shareURL {
+            ShareLink(item: url) {
+                Label(L("Share"), systemImage: "square.and.arrow.up")
+            }
+            Link(destination: url) {
+                Label(L("Open on kick.com"), systemImage: "safari")
+            }
+        }
+    }
+
+    /// Boutons de la barre de navigation, posés sur la vidéo en plein écran.
+    @ViewBuilder
+    private var playerButtons: some View {
+        if chatAvailable {
+            Button {
+                toggleChat()
+            } label: {
+                PlayerIcon(symbol: chatIcon)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(chatButtonLabel)
+        }
+        if let clip {
+            let saved = savedClips.contains(clip)
+            Button {
+                savedClips.toggle(clip)
+            } label: {
+                PlayerIcon(symbol: saved ? "bookmark.fill" : "bookmark")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(saved ? L("Remove from saved clips") : L("Save clip"))
+        }
+        Menu {
+            moreItems
+        } label: {
+            PlayerIcon(symbol: "ellipsis.circle")
+        }
+        .accessibilityLabel(L("More"))
+    }
+
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .navigationBarTrailing) {
             if chatAvailable {
                 Button {
-                    // Paysage : à côté → sur la vidéo → masqué ; portrait : affiché ou non.
-                    if wide && settings.chatVisible {
-                        settings.landscapeChat = settings.landscapeChat.next
-                    } else {
-                        settings.chatVisible.toggle()
-                    }
+                    toggleChat()
                 } label: {
                     Image(systemName: chatIcon)
                 }
@@ -753,37 +931,7 @@ struct WatchView: View {
                 .accessibilityLabel(saved ? L("Remove from saved clips") : L("Save clip"))
             }
             Menu {
-                if isLive, let slug {
-                    Button {
-                        multi.toggle(slug)
-                    } label: {
-                        Label(multi.contains(slug) ? L("Remove from multi-view") : L("Add to multi-view"), systemImage: "rectangle.grid.2x2")
-                    }
-                    .disabled(!multi.contains(slug) && multi.slugs.count >= MultiView.limit)
-                }
-                if account.signedIn, let slug {
-                    Button {
-                        webPage = WebPage.kick(KickAPI.segment(slug))
-                    } label: {
-                        Label(L("Subscribe or gift subs on kick.com"), systemImage: "star")
-                    }
-                }
-                Menu {
-                    Button(L("Off")) { model.setSleep(minutes: nil) }
-                    ForEach([15, 30, 60, 90, 120], id: \.self) { minutes in
-                        Button(L("%d min", minutes)) { model.setSleep(minutes: minutes) }
-                    }
-                } label: {
-                    Label(sleepLabel, systemImage: "moon.zzz")
-                }
-                if let url = shareURL {
-                    ShareLink(item: url) {
-                        Label(L("Share"), systemImage: "square.and.arrow.up")
-                    }
-                    Link(destination: url) {
-                        Label(L("Open on kick.com"), systemImage: "safari")
-                    }
-                }
+                moreItems
             } label: {
                 Image(systemName: "ellipsis.circle")
             }

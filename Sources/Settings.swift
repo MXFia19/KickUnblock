@@ -100,6 +100,8 @@ final class Settings: ObservableObject {
     @Published var maxQuality: Int { didSet { store.set(maxQuality, forKey: "maxQuality") } }
     @Published var resumeVods: Bool { didSet { store.set(resumeVods, forKey: "resumeVods") } }
     @Published var autoPiP: Bool { didSet { store.set(autoPiP, forKey: "autoPiP") } }
+    /// Lecteur maison (commandes de l'app) ; sinon le lecteur d'iOS.
+    @Published var customPlayer: Bool { didSet { store.set(customPlayer, forKey: "customPlayer") } }
     /// Sous-titres automatiques de Kick dans la langue de l'app, quand il y en a.
     @Published var autoCaptions: Bool { didSet { store.set(autoCaptions, forKey: "autoCaptions") } }
 
@@ -135,6 +137,7 @@ final class Settings: ObservableObject {
         maxQuality = store.integer(forKey: "maxQuality")
         resumeVods = store.object(forKey: "resumeVods") as? Bool ?? true
         autoPiP = store.object(forKey: "autoPiP") as? Bool ?? true
+        customPlayer = store.object(forKey: "customPlayer") as? Bool ?? true
         autoCaptions = store.bool(forKey: "autoCaptions")
         chatVisible = store.object(forKey: "chatVisible") as? Bool ?? true
         chatTimestamps = store.bool(forKey: "chatTimestamps")
