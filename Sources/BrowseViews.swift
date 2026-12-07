@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - Directs (accueil et catégorie)
+// MARK: - Directs (accueil, tous les directs, catégorie)
 
 @MainActor
 final class LivesModel: ObservableObject {
@@ -39,186 +39,63 @@ final class LivesModel: ObservableObject {
     }
 }
 
-struct LiveCard: View {
-    let live: KLive
+/// Grille de directs, avec la suite chargée au bas de la liste.
+struct LivesGrid: View {
+    let lives: [KLive]
+    @ObservedObject var model: LivesModel
+    private let columns = [GridItem(.adaptive(minimum: 300), spacing: 16)]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Thumb(url: live.thumbnail?.best)
-                .aspectRatio(16 / 9, contentMode: .fit)
-                .overlay(alignment: .topLeading) {
-                    HStack(spacing: 6) {
-                        LiveBadge()
-                        Text(Fmt.count(live.viewerCount))
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
-                        if live.isMature == true {
-                            Text("18+")
-                                .font(.caption2.weight(.bold))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 3)
-                                .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
-                        }
-                    }
-                    .padding(8)
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
+            ForEach(lives) { live in
+                LiveLink(slug: live.slug) {
+                    LiveCard(live: live)
                 }
-            HStack(alignment: .top, spacing: 10) {
-                Avatar(url: live.channel?.user?.avatar, size: 36)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(live.sessionTitle ?? "")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(2)
-                    Text(live.channel?.user?.username ?? live.channel?.slug ?? "")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text([live.categories?.first?.name, live.language].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                .onAppear {
+                    if live.id == model.lives.last?.id { Task { await model.loadMore() } }
                 }
             }
         }
-        .contentShape(Rectangle())
+        if let error = model.error, model.lives.isEmpty {
+            ErrorView(message: error) { Task { await model.reload() } }
+        } else if model.loading && model.lives.isEmpty {
+            VStack(spacing: 22) {
+                SkeletonCard()
+                SkeletonCard()
+            }
+        } else if model.loading {
+            ProgressView().frame(maxWidth: .infinity).padding()
+        } else if lives.isEmpty {
+            EmptyState(systemImage: "tv", title: L("No live streams right now."))
+        }
     }
 }
 
-/// Liste des directs d'un modèle, avec la suite au bas de la liste.
-struct LivesList<Header: View>: View {
-    let lives: [KLive]
-    @ObservedObject var model: LivesModel
-    @ViewBuilder let header: () -> Header
+/// Tous les directs, les plus regardés d'abord.
+struct AllLivesView: View {
+    @StateObject private var model = LivesModel(category: nil)
+    @ObservedObject private var settings = Settings.shared
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 18) {
-                header()
-                if let error = model.error, lives.isEmpty {
-                    ErrorView(message: error) { Task { await model.reload() } }
-                }
-                ForEach(lives) { live in
-                    let slug = live.channel?.slug ?? ""
-                    NavigationLink(value: Route.live(slug)) {
-                        LiveCard(live: live)
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu { channelMenu(slug) }
-                    .onAppear {
-                        if live.id == model.lives.last?.id { Task { await model.loadMore() } }
-                    }
-                }
-                if model.loading {
-                    ProgressView().frame(maxWidth: .infinity).padding()
-                }
+            VStack(alignment: .leading, spacing: 16) {
+                LivesGrid(lives: model.lives.filter { !(settings.hideMature && $0.isMature == true) }, model: model)
             }
-            .padding(.horizontal)
-            .padding(.bottom, 80)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 90)
         }
         .refreshable { await model.reload() }
-    }
-}
-
-/// Chaîne ronde d'une rangée (suivies en direct, vues récemment).
-struct ChannelBubble: View {
-    let name: String
-    let avatar: URL?
-    var live = false
-
-    var body: some View {
-        VStack(spacing: 6) {
-            Avatar(url: avatar, size: 58)
-                .overlay {
-                    if live { Circle().stroke(Theme.live, lineWidth: 2.5) }
-                }
-            Text(name)
-                .font(.caption2)
-                .lineLimit(1)
-                .frame(width: 70)
-        }
-    }
-}
-
-struct HomeView: View {
-    @StateObject private var model = LivesModel(category: nil)
-    @ObservedObject private var settings = Settings.shared
-    @ObservedObject private var follows = FollowsModel.shared
-    @ObservedObject private var history = History.shared
-
-    private var languages: [String] {
-        Array(Set(model.lives.compactMap(\.language))).sorted()
-    }
-
-    private var shown: [KLive] {
-        model.lives.filter { live in
-            (settings.homeLanguage == nil || live.language == settings.homeLanguage)
-                && !(settings.hideMature && live.isMature == true)
-        }
-    }
-
-    private var liveFollows: [KChannel] { follows.channels.filter(\.isLive) }
-
-    var body: some View {
-        NavigationStack {
-            LivesList(lives: shown, model: model) {
-                if !liveFollows.isEmpty {
-                    SectionTitle(text: L("Followed channels live"))
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 12) {
-                            ForEach(liveFollows, id: \.slug) { channel in
-                                NavigationLink(value: Route.live(channel.slug)) {
-                                    ChannelBubble(name: channel.name, avatar: channel.user?.avatar, live: true)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
-                if !history.channels.isEmpty {
-                    SectionTitle(text: L("Recently watched"))
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 12) {
-                            ForEach(history.channels, id: \.slug) { ref in
-                                NavigationLink(value: Route.channel(ref.slug)) {
-                                    ChannelBubble(name: ref.name, avatar: ref.avatarURL)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
-                if languages.count > 1 {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            chip(L("All"), selected: settings.homeLanguage == nil) { settings.homeLanguage = nil }
-                            ForEach(languages, id: \.self) { name in
-                                chip(name, selected: settings.homeLanguage == name) { settings.homeLanguage = name }
-                            }
-                        }
-                    }
-                }
-            }
-            .navigationTitle(L("Live"))
-            .kickRoutes()
-        }
+        .pageBackground()
+        .navigationTitle(L("All live channels"))
+        .navigationBarTitleDisplayMode(.inline)
         .task {
             if model.lives.isEmpty { await model.reload() }
-            if follows.channels.isEmpty && !Follows.shared.slugs.isEmpty { await follows.load(Follows.shared.slugs) }
         }
-    }
-
-    private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(selected ? Theme.accent : Color.white.opacity(0.1), in: Capsule())
-                .foregroundColor(selected ? .black : .primary)
-        }
-        .buttonStyle(.plain)
     }
 }
 
+/// Directs d'une catégorie.
 struct CategoryLivesView: View {
     let category: KCategory
     @StateObject private var model: LivesModel
@@ -230,12 +107,51 @@ struct CategoryLivesView: View {
     }
 
     var body: some View {
-        LivesList(lives: model.lives.filter { !(settings.hideMature && $0.isMature == true) }, model: model) {
-            EmptyView()
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                header
+                LivesGrid(lives: model.lives.filter { !(settings.hideMature && $0.isMature == true) }, model: model)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 90)
         }
+        .refreshable { await model.reload() }
+        .pageBackground()
         .navigationTitle(category.name)
+        .navigationBarTitleDisplayMode(.inline)
         .task {
             if model.lives.isEmpty { await model.reload() }
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 14) {
+            Thumb(url: category.banner?.best, radius: 12)
+                .aspectRatio(3 / 4, contentMode: .fit)
+                .frame(width: 96)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(category.name)
+                    .font(Theme.display(24))
+                    .lineLimit(2)
+                if let viewers = category.viewers {
+                    HStack(spacing: 5) {
+                        Circle().fill(Theme.live).frame(width: 7, height: 7)
+                        Text(L("%@ watching", Fmt.count(viewers)))
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                }
+                let tags = ([category.category?.name] + (category.tags ?? []).map { Optional($0) }).compactMap { $0 }
+                if !tags.isEmpty {
+                    FlowLayout(spacing: 6, lineSpacing: 6) {
+                        ForEach(Array(tags.prefix(5).enumerated()), id: \.offset) { _, tag in
+                            InfoPill(text: tag)
+                        }
+                    }
+                }
+            }
+            Spacer(minLength: 0)
         }
     }
 }
@@ -274,29 +190,38 @@ final class CategoriesModel: ObservableObject {
     }
 }
 
-struct CategoryTile: View {
-    let category: KCategory
+/// Champ de recherche arrondi (filtre des catégories).
+struct SearchField: View {
+    @Binding var text: String
+    let prompt: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Thumb(url: category.banner?.best)
-                .aspectRatio(3 / 4, contentMode: .fit)
-            Text(category.name)
-                .font(.caption.weight(.semibold))
-                .lineLimit(2)
-            if let viewers = category.viewers {
-                Text(L("%@ viewers", Fmt.count(viewers)))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField(prompt, text: $text)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .accessibilityLabel(L("Clear"))
             }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
     }
 }
 
-struct CategoriesView: View {
+struct BrowseView: View {
     @StateObject private var model = CategoriesModel()
     @State private var filter = ""
-    private let columns = [GridItem(.adaptive(minimum: 105), spacing: 12)]
+    private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
 
     private var shown: [KCategory] {
         let text = filter.trimmingCharacters(in: .whitespaces)
@@ -306,31 +231,63 @@ struct CategoriesView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                if let error = model.error, model.categories.isEmpty {
-                    ErrorView(message: error) { Task { await model.reload() } }
-                }
-                LazyVGrid(columns: columns, spacing: 16) {
-                    ForEach(shown) { category in
-                        NavigationLink(value: Route.category(category)) {
-                            CategoryTile(category: category)
+                VStack(alignment: .leading, spacing: 18) {
+                    ScreenHeader(title: L("Browse")) {
+                        NavigationLink(value: Route.search) {
+                            CircleIcon(systemImage: "magnifyingglass")
                         }
-                        .buttonStyle(.plain)
-                        .onAppear {
-                            if category.id == model.categories.last?.id { Task { await model.loadMore() } }
+                        .accessibilityLabel(L("Search"))
+                    }
+                    NavigationLink(value: Route.allLives) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundColor(Theme.accent)
+                                .frame(width: 38, height: 38)
+                                .background(Theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L("All live channels")).font(.headline)
+                                Text(L("The most watched lives right now")).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .card(padding: 12)
+                    }
+                    .buttonStyle(.plain)
+                    SearchField(text: $filter, prompt: L("Filter categories"))
+                    if let error = model.error, model.categories.isEmpty {
+                        ErrorView(message: error) { Task { await model.reload() } }
+                    }
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+                        ForEach(shown) { category in
+                            NavigationLink(value: Route.category(category)) {
+                                CategoryPoster(category: category)
+                            }
+                            .buttonStyle(.plain)
+                            .onAppear {
+                                if category.id == model.categories.last?.id { Task { await model.loadMore() } }
+                            }
                         }
                     }
+                    if model.loading {
+                        ProgressView().frame(maxWidth: .infinity).padding()
+                    } else if !filter.isEmpty && shown.isEmpty {
+                        EmptyState(systemImage: "square.grid.2x2", title: L("No results."))
+                    }
                 }
-                .padding()
-                if model.loading {
-                    ProgressView().padding()
-                }
-                Color.clear.frame(height: 70)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 90)
             }
+            .scrollDismissesKeyboard(.immediately)
             .refreshable { await model.reload() }
-            .searchable(text: $filter, prompt: L("Filter categories"))
-            .navigationTitle(L("Browse"))
+            .pageBackground()
+            .toolbar(.hidden, for: .navigationBar)
             .kickRoutes()
         }
+        .themedTabBar()
         .task {
             if model.categories.isEmpty { await model.reload() }
         }
@@ -340,6 +297,7 @@ struct CategoriesView: View {
 // MARK: - Recherche
 
 struct SearchView: View {
+    @ObservedObject private var recent = SearchHistory.shared
     @State private var query = ""
     @State private var channels: [KSearchChannel] = []
     @State private var categories: [KCategory] = []
@@ -348,58 +306,90 @@ struct SearchView: View {
     @State private var searched = false
 
     var body: some View {
-        NavigationStack {
-            List {
-                if let error {
-                    Text(error).foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                if query.trimmingCharacters(in: .whitespaces).count < 2 {
+                    recentSearches
+                } else if let error {
+                    ErrorView(message: error) { Task { await search() } }
                 } else if searched && !loading && channels.isEmpty && categories.isEmpty {
-                    Text(L("No results.")).foregroundStyle(.secondary)
+                    EmptyState(systemImage: "magnifyingglass", title: L("No results."))
                 }
                 if !channels.isEmpty {
-                    Section(L("Channels")) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        SectionHeader(L("Channels"), systemImage: "person.2.fill")
                         ForEach(channels) { channel in
                             NavigationLink(value: Route.channel(channel.slug)) {
-                                HStack(spacing: 12) {
-                                    Avatar(url: channel.user?.avatar, size: 40)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(channel.user?.username ?? channel.slug)
-                                            .font(.body.weight(.semibold))
-                                        if let followers = channel.followersCount {
-                                            Text(L("%@ followers", Fmt.count(followers.value)))
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    Spacer()
-                                    if channel.isLive == true { LiveBadge() }
-                                }
+                                ChannelRow(
+                                    name: channel.name,
+                                    avatar: channel.user?.avatar,
+                                    verified: channel.verified?.value ?? false,
+                                    subtitle: channel.followersCount.map { L("%@ followers", Fmt.count($0.value)) },
+                                    live: channel.isLive == true
+                                )
                             }
+                            .buttonStyle(.plain)
+                            .simultaneousGesture(TapGesture().onEnded { recent.add(query) })
                             .contextMenu { channelMenu(channel.slug) }
+                            Divider().opacity(0.4)
                         }
                     }
                 }
                 if !categories.isEmpty {
-                    Section(L("Categories")) {
-                        ForEach(categories) { category in
-                            NavigationLink(value: Route.category(category)) {
-                                HStack(spacing: 12) {
-                                    Thumb(url: category.banner?.best)
-                                        .frame(width: 36, height: 48)
-                                    Text(category.name).font(.body.weight(.semibold))
+                    VStack(alignment: .leading, spacing: 12) {
+                        SectionHeader(L("Categories"), systemImage: "square.grid.2x2.fill")
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(alignment: .top, spacing: 12) {
+                                ForEach(categories) { category in
+                                    NavigationLink(value: Route.category(category)) {
+                                        CategoryPoster(category: category).frame(width: 110)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .simultaneousGesture(TapGesture().onEnded { recent.add(query) })
                                 }
                             }
                         }
                     }
                 }
             }
-            .listStyle(.plain)
-            .overlay {
-                if loading && channels.isEmpty && categories.isEmpty { ProgressView() }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 90)
+        }
+        .scrollDismissesKeyboard(.immediately)
+        .overlay {
+            if loading && channels.isEmpty && categories.isEmpty { ProgressView() }
+        }
+        .pageBackground()
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: L("Search channels and categories"))
+        .onSubmit(of: .search) { recent.add(query) }
+        .navigationTitle(L("Search"))
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: query) { await search() }
+    }
+
+    @ViewBuilder
+    private var recentSearches: some View {
+        if recent.terms.isEmpty {
+            EmptyState(
+                systemImage: "magnifyingglass",
+                title: L("Find a channel or a category"),
+                message: L("Type at least 2 letters.")
+            )
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(L("Recent searches")).font(Theme.section)
+                    Spacer()
+                    Button(L("Clear")) { recent.clear() }
+                        .font(.subheadline.weight(.semibold))
+                }
+                FlowLayout(spacing: 8, lineSpacing: 8) {
+                    ForEach(recent.terms, id: \.self) { term in
+                        Chip(title: term, systemImage: "clock.arrow.circlepath", selected: false) { query = term }
+                    }
+                }
             }
-            .searchable(text: $query, prompt: L("Search channels and categories"))
-            .navigationTitle(L("Search"))
-            .kickRoutes()
-            .task(id: query) { await search() }
         }
     }
 
@@ -419,6 +409,7 @@ struct SearchView: View {
         defer { loading = false }
         do {
             let result = try await KickAPI.search(text)
+            guard !Task.isCancelled else { return }
             channels = result.channels
             categories = result.categories
             error = nil

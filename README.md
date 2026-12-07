@@ -1,8 +1,9 @@
 # KickUnblock
 
-An iPhone app to watch Kick: lives with chat, multi-view, channel VODs and clips,
-search, categories, followed channels and go-live notifications. English by default,
-French when the iPhone is in French (or chosen in Settings).
+An iPhone app to watch Kick: lives with real-time chat, multi-view, channel VODs (with
+chat replay) and clips, search, categories, followed channels, a library and go-live
+notifications. English by default, French when the iPhone is in French (or chosen in
+Settings).
 
 ## Install
 
@@ -12,32 +13,49 @@ release. Every push to `main` that changes the app publishes a new build there.
 
 ## Features
 
-- **Live**: the most watched lives (language filter, 18+ filter), your followed channels
-  that are live, and the channels you watched recently.
-- **Player**: iOS player (fullscreen, Picture in Picture that keeps playing when you leave
-  the screen, AirPlay, VOD speed), landscape with the chat on the side, live viewers and
-  title refreshed every minute, live duration, "stream ended" notice, sleep timer,
-  maximum quality, VODs resumed where you stopped, share and open on kick.com.
-- **Chat**: latest messages refreshed every 3 s, emotes, badges (broadcaster, moderator,
-  VIP, subscriber…), replies, optional timestamps, text size, "latest messages" button
-  when you scroll up, and a button to hide it.
-- **Multi-view**: up to 4 lives side by side; tap one to hear it.
-- **Channels**: banner, live card, VODs (with progress), clips (top all time, month,
-  week, today, or most recent), About (bio, socials, recent categories), follow.
-- **Browse and search**: categories (with a filter) and their lives; channel and
-  category search.
+- **Home**: featured lives (they scroll by themselves), your followed channels that are
+  live, the VOD to continue, top categories, recently watched channels, then every live
+  (language and 18+ filters).
+- **Player**: iOS player (fullscreen, Picture in Picture — also when you leave the app —
+  AirPlay, VOD speed, subtitles when Kick provides them), channel strip under the video
+  (follow, viewers, live duration, category, language), title and viewers refreshed every
+  minute, "stream ended" notice, sleep timer, maximum quality, share and open on kick.com.
+- **Watch a live from the start**: plays the recording Kick makes during the live (you can
+  seek in it) with the chat replayed in sync; "Back to live" at any time, and
+  automatically at the end.
+- **VODs**: resumed where you stopped, with the chat replayed in sync with the video.
+- **Chat**: real time (with a fallback refreshed every 3 s), Kick and 7TV emotes
+  (animated, still in Low Power Mode), badges, replies, subs, gifts and hosts, deleted
+  messages and bans removed, optional timestamps, text size, "latest messages" button;
+  in landscape beside the video, over it, or hidden.
+- **Chat filters**: hide users and words, bot commands (`!…`) and repeated messages; long
+  press a message to copy it or hide its author.
+- **Multi-view**: up to 4 lives at once; tap one to hear it.
+- **Channels**: banner, verified badge, live card, VODs (with progress), clips (top all
+  time, month, week, today, or most recent; save them), About (bio, socials, recent
+  categories), follow, multi-view and share.
+- **Browse and search**: categories (with a filter) and their lives, all lives, channel
+  and category search with recent searches.
 - **Following**: kept on the iPhone, live ones first; notifications when a followed
-  channel goes live (checked in the background when iOS allows it).
+  channel goes live (checked in the background when iOS allows it), and tapping one
+  opens the live.
+- **Library**: VODs to continue, saved clips, recently watched channels, multi-view.
+- **Appearance**: 7 accent colors, carbon or pure black background, language, start tab.
 
 ## How it reads Kick
 
 - Data: kick.com's API (`/stream/livestreams`, `/api/v2/channels/…`, `/api/search`,
-  `/api/v1/subcategories`, chat history), with plain requests from the app (URLSession
-  and its User-Agent) — it doesn't pretend to be a browser or the Kick app.
-- Video: the iOS player reads Kick's HLS streams directly (Amazon IVS for lives,
-  `stream.kick.com` for VODs, `clips.kick.com` for clips).
-- Chat: read-only, from the public chat history (Kick no longer uses its old Pusher
-  connection for live chat).
+  `/api/v1/subcategories`, chat history) and web.kick.com (VOD and live recordings),
+  with plain requests from the app (URLSession and its User-Agent) — it doesn't pretend
+  to be a browser or the Kick app.
+- Video: the iOS player reads Kick's HLS streams directly (Amazon IVS for lives, the
+  recordings listed by web.kick.com for VODs and "from the start", `clips.kick.com` for
+  clips).
+- Chat: read-only. Lives use Kick's Pusher connection with the key Kick gives its own
+  website (asked each time, never written in the app); if that fails, the public chat
+  history is read every 3 s. VODs use the public chat history, read up to the video's
+  position.
+- 7TV: global emotes, and the channel's emotes when it has some (`7tv.io`).
 
 If Kick refuses the app's requests, it shows "Kick refused the app's requests
 (error 403)".

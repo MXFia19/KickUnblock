@@ -4,6 +4,7 @@ import SwiftUI
 struct SocialLink: Identifiable {
     let id: String
     let label: String
+    let symbol: String
     let value: String?
 }
 
@@ -35,12 +36,27 @@ enum ClipSort: Int, CaseIterable, Identifiable {
     }
 }
 
+/// Onglets d'une chaîne.
+enum ChannelTab: Int, CaseIterable, Identifiable {
+    case vods, clips, about
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .vods: return L("VODs")
+        case .clips: return L("Clips")
+        case .about: return L("About")
+        }
+    }
+}
+
 @MainActor
 final class ChannelModel: ObservableObject {
     @Published private(set) var channel: KChannel?
     @Published private(set) var vods: [KVod] = []
     @Published private(set) var clips: [KClip] = []
     @Published private(set) var error: String?
+    @Published private(set) var loadingVods = false
     @Published private(set) var loadingClips = false
     @Published var clipSort = ClipSort.allTime
     private var clipsCursor: String?
@@ -58,7 +74,9 @@ final class ChannelModel: ObservableObject {
             self.error = KickAPI.message(error)
             return
         }
+        loadingVods = true
         vods = (try? await KickAPI.vods(slug)) ?? []
+        loadingVods = false
         await reloadClips()
     }
 
@@ -90,7 +108,9 @@ struct ChannelView: View {
     @StateObject private var model: ChannelModel
     @ObservedObject private var follows = Follows.shared
     @ObservedObject private var multi = MultiView.shared
-    @State private var tab = 0
+    @ObservedObject private var savedClips = SavedClips.shared
+    @State private var tab = ChannelTab.vods
+    private let clipColumns = [GridItem(.adaptive(minimum: 160), spacing: 12)]
 
     init(slug: String) {
         self.slug = slug
@@ -99,32 +119,43 @@ struct ChannelView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if let channel = model.channel {
-                    if let banner = channel.bannerImage?.best {
-                        Thumb(url: banner).aspectRatio(3, contentMode: .fit)
+            if let channel = model.channel {
+                VStack(alignment: .leading, spacing: 0) {
+                    banner(channel)
+                    VStack(alignment: .leading, spacing: 18) {
+                        HStack(alignment: .bottom) {
+                            Avatar(url: channel.user?.avatar, size: 84, live: channel.isLive)
+                                .background(Circle().fill(Theme.background).padding(-4))
+                            Spacer()
+                            actions(channel)
+                        }
+                        .padding(.top, -44)
+                        identity(channel)
+                        if channel.isLive, let live = channel.livestream {
+                            liveCard(channel, live)
+                        }
+                        HStack(spacing: 8) {
+                            ForEach(ChannelTab.allCases) { item in
+                                Chip(title: item.title, selected: tab == item) { tab = item }
+                            }
+                        }
+                        switch tab {
+                        case .vods: vodsList(channel)
+                        case .clips: clipsList
+                        case .about: about(channel)
+                        }
                     }
-                    header(channel)
-                    Picker("", selection: $tab) {
-                        Text(L("VODs")).tag(0)
-                        Text(L("Clips")).tag(1)
-                        Text(L("About")).tag(2)
-                    }
-                    .pickerStyle(.segmented)
-                    switch tab {
-                    case 0: vodsList(channel)
-                    case 1: clipsList
-                    default: about(channel)
-                    }
-                } else if let error = model.error {
-                    ErrorView(message: error) { Task { await model.load() } }
-                } else {
-                    ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 90)
                 }
+            } else if let error = model.error {
+                ErrorView(message: error) { Task { await model.load() } }
+                    .padding(.top, 40)
+            } else {
+                ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
             }
-            .padding()
-            .padding(.bottom, 60)
         }
+        .pageBackground()
         .navigationTitle(model.channel?.name ?? slug)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -139,165 +170,199 @@ struct ChannelView: View {
         .task {
             if model.channel == nil { await model.load() }
         }
+        .refreshable { await model.load() }
         .onChange(of: model.clipSort) { _ in
             Task { await model.reloadClips() }
         }
     }
 
-    private func header(_ channel: KChannel) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                Avatar(url: channel.user?.avatar, size: 64)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(channel.name).font(.title3.weight(.bold))
-                    if let followers = channel.followersCount {
-                        Text(L("%@ followers", Fmt.count(followers.value)))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    if !channel.isLive {
-                        Text(L("Offline")).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                Button {
-                    follows.toggle(channel.slug)
-                } label: {
-                    Image(systemName: follows.isFollowed(channel.slug) ? "heart.fill" : "heart")
-                        .font(.title3)
-                }
-                .accessibilityLabel(follows.isFollowed(channel.slug) ? L("Unfollow") : L("Follow"))
-            }
-            if channel.isLive, let live = channel.livestream {
-                NavigationLink(value: Route.live(channel.slug)) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Thumb(url: live.thumbnail?.best)
-                            .aspectRatio(16 / 9, contentMode: .fit)
-                            .overlay {
-                                Image(systemName: "play.circle.fill")
-                                    .font(.system(size: 48))
-                                    .foregroundColor(.white.opacity(0.9))
-                            }
-                            .overlay(alignment: .topLeading) { LiveBadge().padding(8) }
-                        Text(live.sessionTitle ?? "")
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(2)
-                        Text([live.categories?.first?.name, L("%@ viewers", Fmt.count(live.viewerCount))]
-                            .compactMap { $0 }.joined(separator: " · "))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+    // MARK: En-tête
+
+    private func banner(_ channel: KChannel) -> some View {
+        ZStack {
+            LinearGradient(
+                colors: [Theme.accent.opacity(0.45), Theme.accent.opacity(0.08)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            if let url = channel.banner {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    } else {
+                        Color.clear
                     }
                 }
-                .buttonStyle(.plain)
             }
         }
+        .frame(height: 150)
+        .frame(maxWidth: .infinity)
+        .clipped()
+        .overlay {
+            LinearGradient(colors: [.clear, Theme.background], startPoint: .center, endPoint: .bottom)
+        }
     }
+
+    private func actions(_ channel: KChannel) -> some View {
+        HStack(spacing: 8) {
+            if channel.isLive {
+                let inMulti = multi.contains(channel.slug)
+                Button {
+                    multi.toggle(channel.slug)
+                } label: {
+                    CircleIcon(systemImage: "rectangle.grid.2x2", tint: inMulti ? Theme.accent : .primary)
+                }
+                .buttonStyle(.plain)
+                .disabled(!inMulti && multi.slugs.count >= MultiView.limit)
+                .accessibilityLabel(inMulti ? L("Remove from multi-view") : L("Add to multi-view"))
+            }
+            if let url = URL(string: "https://kick.com/\(channel.slug)") {
+                ShareLink(item: url) {
+                    CircleIcon(systemImage: "square.and.arrow.up")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L("Share"))
+            }
+            let followed = follows.isFollowed(channel.slug)
+            Button {
+                follows.toggle(channel.slug)
+            } label: {
+                Label(followed ? L("Followed") : L("Follow"), systemImage: followed ? "heart.fill" : "heart")
+            }
+            .buttonStyle(PillButtonStyle(filled: !followed))
+        }
+    }
+
+    private func identity(_ channel: KChannel) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(channel.name)
+                    .font(Theme.display(26))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                if channel.isVerified {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.title3)
+                        .foregroundColor(Theme.accent)
+                        .accessibilityLabel(L("Verified"))
+                }
+            }
+            Text(Fmt.joined([
+                channel.followersCount.map { L("%@ followers", Fmt.count($0.value)) },
+                channel.isLive ? L("Live now") : L("Offline"),
+            ]))
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private func liveCard(_ channel: KChannel, _ live: KLiveStream) -> some View {
+        NavigationLink(value: Route.live(channel.slug)) {
+            VStack(alignment: .leading, spacing: 10) {
+                Thumb(url: channel.liveThumbnail)
+                    .aspectRatio(16 / 9, contentMode: .fit)
+                    .overlay {
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 52))
+                            .foregroundColor(.white.opacity(0.92))
+                            .shadow(color: .black.opacity(0.4), radius: 8)
+                    }
+                    .overlay(alignment: .topLeading) {
+                        HStack(spacing: 6) {
+                            LiveBadge()
+                            if let viewers = live.viewerCount {
+                                OverlayTag(text: Fmt.count(viewers), systemImage: "eye.fill")
+                            }
+                        }
+                        .padding(8)
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        if let uptime = Fmt.uptime(live.started) {
+                            OverlayTag(text: uptime).padding(8)
+                        }
+                    }
+                Text(live.sessionTitle ?? "")
+                    .font(Theme.cardTitle)
+                    .lineLimit(2)
+                if let category = live.category?.name {
+                    Text(category)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(Theme.accent)
+                }
+            }
+            .card(padding: 10)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: VODs
 
     @ViewBuilder
     private func vodsList(_ channel: KChannel) -> some View {
-        if model.vods.isEmpty {
-            Text(L("No VODs.")).foregroundStyle(.secondary).padding(.top, 8)
+        if model.loadingVods {
+            ProgressView().frame(maxWidth: .infinity).padding()
+        } else if model.vods.isEmpty {
+            EmptyState(systemImage: "film.stack", title: L("No VODs."))
         }
         ForEach(model.vods) { vod in
             NavigationLink(value: Route.vod(vod, channel.ref)) {
-                HStack(alignment: .top, spacing: 10) {
-                    Thumb(url: vod.thumbnail?.best)
-                        .aspectRatio(16 / 9, contentMode: .fit)
-                        .frame(width: 150)
-                        .overlay(alignment: .bottomTrailing) {
-                            if let ms = vod.duration, ms > 0 {
-                                Text(Fmt.clock(ms / 1000))
-                                    .font(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 4)
-                                    .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 3))
-                                    .padding(4)
-                            }
-                        }
-                        .overlay(alignment: .bottom) {
-                            progressBar(vod)
-                        }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(vod.sessionTitle ?? "VOD")
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(3)
-                        Text([Fmt.relative(KDate.parse(vod.startTime)), vod.video?.views.map { L("%@ views", Fmt.count($0)) }]
-                            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        if let category = vod.categories?.first?.name {
-                            Text(category).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
+                VodRow(vod: vod)
             }
             .buttonStyle(.plain)
         }
     }
 
-    /// Avancement d'une VOD déjà commencée.
-    @ViewBuilder
-    private func progressBar(_ vod: KVod) -> some View {
-        if let seconds = VodProgress.get(vod.id), let ms = vod.duration, ms > 0 {
-            GeometryReader { geo in
-                Rectangle()
-                    .fill(Theme.accent)
-                    .frame(width: geo.size.width * min(1, seconds / (Double(ms) / 1000)), height: 3)
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-            }
-        }
-    }
+    // MARK: Clips
 
     @ViewBuilder
     private var clipsList: some View {
-        Picker(L("Sort"), selection: $model.clipSort) {
-            ForEach(ClipSort.allCases) { sort in
-                Text(sort.title).tag(sort)
-            }
-        }
-        .pickerStyle(.menu)
-        if model.clips.isEmpty && !model.loadingClips {
-            Text(L("No clips.")).foregroundStyle(.secondary).padding(.top, 8)
-        }
-        ForEach(model.clips) { clip in
-            NavigationLink(value: Route.clip(clip)) {
-                HStack(alignment: .top, spacing: 10) {
-                    Thumb(url: clip.thumbnailUrl.flatMap(URL.init(string:)))
-                        .aspectRatio(16 / 9, contentMode: .fit)
-                        .frame(width: 150)
-                        .overlay(alignment: .bottomTrailing) {
-                            if let seconds = clip.duration, seconds > 0 {
-                                Text(Fmt.clock(seconds))
-                                    .font(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 4)
-                                    .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 3))
-                                    .padding(4)
-                            }
-                        }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(clip.title ?? "Clip")
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(3)
-                        Text([clip.views.map { L("%@ views", Fmt.count($0)) }, Fmt.relative(KDate.parse(clip.createdAt))]
-                            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        if let category = clip.category?.name {
-                            Text(category).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer(minLength: 0)
+        Menu {
+            Picker(L("Sort"), selection: $model.clipSort) {
+                ForEach(ClipSort.allCases) { sort in
+                    Text(sort.title).tag(sort)
                 }
             }
-            .buttonStyle(.plain)
-            .onAppear {
-                if clip.id == model.clips.last?.id { Task { await model.moreClips() } }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.up.arrow.down")
+                Text(model.clipSort.title)
+                Image(systemName: "chevron.down").font(.caption2.weight(.bold))
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundColor(.primary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Theme.card, in: Capsule())
+            .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
+        }
+        if model.clips.isEmpty && !model.loadingClips {
+            EmptyState(systemImage: "scissors", title: L("No clips."))
+        }
+        LazyVGrid(columns: clipColumns, alignment: .leading, spacing: 18) {
+            ForEach(model.clips) { clip in
+                NavigationLink(value: Route.clip(clip)) {
+                    ClipCard(clip: clip)
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    let saved = savedClips.contains(clip)
+                    Button {
+                        savedClips.toggle(clip)
+                    } label: {
+                        Label(saved ? L("Remove from saved clips") : L("Save clip"), systemImage: saved ? "bookmark.slash" : "bookmark")
+                    }
+                }
+                .onAppear {
+                    if clip.id == model.clips.last?.id { Task { await model.moreClips() } }
+                }
             }
         }
         if model.loadingClips {
-            ProgressView().frame(maxWidth: .infinity)
+            ProgressView().frame(maxWidth: .infinity).padding()
         }
     }
+
+    // MARK: À propos
 
     @ViewBuilder
     private func about(_ channel: KChannel) -> some View {
@@ -305,35 +370,55 @@ struct ChannelView: View {
         Text(bio.isEmpty ? L("No description.") : bio)
             .font(.subheadline)
             .foregroundColor(bio.isEmpty ? .secondary : .primary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .card()
         let socials = [
-            SocialLink(id: "twitter", label: "X", value: channel.user?.twitter),
-            SocialLink(id: "instagram", label: "Instagram", value: channel.user?.instagram),
-            SocialLink(id: "youtube", label: "YouTube", value: channel.user?.youtube),
-            SocialLink(id: "tiktok", label: "TikTok", value: channel.user?.tiktok),
-            SocialLink(id: "discord", label: "Discord", value: channel.user?.discord),
-            SocialLink(id: "facebook", label: "Facebook", value: channel.user?.facebook),
-        ]
-        ForEach(socials) { item in
-            if let url = Social.url(item.id, item.value) {
-                Link(destination: url) {
-                    HStack {
-                        Text(item.label).font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Text(item.value ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        Image(systemName: "arrow.up.right.square").font(.caption)
+            SocialLink(id: "twitter", label: "X", symbol: "at", value: channel.user?.twitter),
+            SocialLink(id: "instagram", label: "Instagram", symbol: "camera", value: channel.user?.instagram),
+            SocialLink(id: "youtube", label: "YouTube", symbol: "play.rectangle.fill", value: channel.user?.youtube),
+            SocialLink(id: "tiktok", label: "TikTok", symbol: "music.note", value: channel.user?.tiktok),
+            SocialLink(id: "discord", label: "Discord", symbol: "bubble.left.and.bubble.right.fill", value: channel.user?.discord),
+            SocialLink(id: "facebook", label: "Facebook", symbol: "person.2.fill", value: channel.user?.facebook),
+        ].filter { Social.url($0.id, $0.value) != nil }
+        if !socials.isEmpty {
+            VStack(spacing: 0) {
+                ForEach(socials) { item in
+                    if let url = Social.url(item.id, item.value) {
+                        Link(destination: url) {
+                            HStack(spacing: 12) {
+                                Image(systemName: item.symbol)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(Theme.accent)
+                                    .frame(width: 30, height: 30)
+                                    .background(Theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                Text(item.label)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(.primary)
+                                Spacer()
+                                Text(item.value ?? "")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 8)
+                        }
+                        if item.id != socials.last?.id { Divider().opacity(0.4) }
                     }
-                    .padding(.vertical, 6)
                 }
             }
+            .card(padding: 12)
         }
         let recent = channel.recentCategories?.items ?? []
         if !recent.isEmpty {
-            SectionTitle(text: L("Recent categories"))
+            SectionHeader(L("Recent categories"), systemImage: "gamecontroller.fill")
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
+                HStack(alignment: .top, spacing: 12) {
                     ForEach(recent) { category in
                         NavigationLink(value: Route.category(category)) {
-                            CategoryTile(category: category).frame(width: 100)
+                            CategoryPoster(category: category).frame(width: 104)
                         }
                         .buttonStyle(.plain)
                     }

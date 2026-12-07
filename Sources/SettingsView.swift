@@ -1,9 +1,28 @@
 import SwiftUI
 import UserNotifications
 
+/// Libellé d'un réglage : icône sur un carré de couleur, puis le texte.
+struct SettingLabel: View {
+    let title: String
+    let symbol: String
+    var color: Color = Theme.accent
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundColor(color == Theme.accent ? Theme.onAccent : .white)
+                .frame(width: 28, height: 28)
+                .background(color, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            Text(title)
+        }
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject private var settings = Settings.shared
     @ObservedObject private var history = History.shared
+    @ObservedObject private var searches = SearchHistory.shared
 
     private var version: String {
         let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
@@ -34,62 +53,269 @@ struct SettingsView: View {
         )
     }
 
+    private var filterCount: Int { settings.blockedUsers.count + settings.blockedWords.count }
+
     var body: some View {
         NavigationStack {
             Form {
-                Section(L("Language")) {
-                    Picker(L("App language"), selection: $settings.language) {
-                        Text(L("System")).tag(AppLanguage.system)
-                        Text("English").tag(AppLanguage.en)
-                        Text("Français").tag(AppLanguage.fr)
-                    }
-                }
-                Section(L("Playback")) {
-                    Picker(L("Maximum quality"), selection: $settings.maxQuality) {
-                        Text(L("Auto")).tag(0)
-                        Text("1080p").tag(1080)
-                        Text("720p").tag(720)
-                        Text("480p").tag(480)
-                        Text("360p").tag(360)
-                        Text("160p").tag(160)
-                    }
-                    Toggle(L("Resume VODs where I left off"), isOn: $settings.resumeVods)
-                }
-                Section(L("Chat")) {
-                    Toggle(L("Show chat"), isOn: $settings.chatVisible)
-                    Toggle(L("Timestamps"), isOn: $settings.chatTimestamps)
-                    Stepper(value: $settings.chatFontSize, in: 11...22, step: 1) {
-                        Text("\(L("Text size")) · \(Int(settings.chatFontSize))")
-                    }
-                }
-                Section(L("Browse")) {
-                    Toggle(L("Hide 18+ streams"), isOn: $settings.hideMature)
-                }
                 Section {
-                    Toggle(L("Notify me when followed channels go live"), isOn: alerts)
+                    ScreenHeader(title: L("Settings"))
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 2, bottom: 4, trailing: 2))
+
+                appearance
+                playback
+                chat
+                Section(L("Browse")) {
+                    Toggle(isOn: $settings.hideMature) {
+                        SettingLabel(title: L("Hide 18+ streams"), symbol: "eye.slash.fill", color: .red)
+                    }
+                }
+                .listRowBackground(Theme.card)
+                Section {
+                    Toggle(isOn: alerts) {
+                        SettingLabel(title: L("Notify me when followed channels go live"), symbol: "bell.badge.fill", color: .orange)
+                    }
                 } header: {
                     Text(L("Notifications"))
                 } footer: {
-                    Text(L("Checked in the background when iOS allows it (about every 15 minutes or more)."))
+                    Text(L("Checked in the background when iOS allows it (about every 15 minutes or more). Tap a notification to open the live."))
                 }
+                .listRowBackground(Theme.card)
                 Section(L("History")) {
-                    Button(L("Clear watch history"), role: .destructive) {
+                    Button(role: .destructive) {
                         history.clear()
                         VodProgress.clear()
+                        ContinueWatching.shared.clear()
+                    } label: {
+                        SettingLabel(title: L("Clear watch history"), symbol: "clock.arrow.circlepath", color: .gray)
                     }
+                    Button(role: .destructive) {
+                        searches.clear()
+                    } label: {
+                        SettingLabel(title: L("Clear recent searches"), symbol: "magnifyingglass", color: .gray)
+                    }
+                    .disabled(searches.terms.isEmpty)
                 }
+                .listRowBackground(Theme.card)
                 Section(L("About")) {
                     HStack {
-                        Text(L("Version"))
+                        SettingLabel(title: L("Version"), symbol: "info.circle.fill", color: .gray)
                         Spacer()
                         Text(version).foregroundStyle(.secondary)
                     }
                     if let url = URL(string: "https://github.com/MXFia19/KickUnblock") {
-                        Link(L("Source code"), destination: url)
+                        Link(destination: url) {
+                            SettingLabel(title: L("Source code"), symbol: "chevron.left.forwardslash.chevron.right", color: .gray)
+                                .foregroundColor(.primary)
+                        }
+                    }
+                }
+                .listRowBackground(Theme.card)
+            }
+            .scrollContentBackground(.hidden)
+            .pageBackground()
+            .toolbar(.hidden, for: .navigationBar)
+            .kickRoutes()
+        }
+        .themedTabBar()
+    }
+
+    // MARK: Sections
+
+    private var appearance: some View {
+        Section(L("Appearance")) {
+            VStack(alignment: .leading, spacing: 12) {
+                SettingLabel(title: L("Accent color"), symbol: "paintpalette.fill")
+                HStack(spacing: 0) {
+                    ForEach(AccentChoice.allCases) { choice in
+                        Button {
+                            settings.accent = choice
+                        } label: {
+                            Circle()
+                                .fill(choice.color)
+                                .frame(width: 30, height: 30)
+                                .overlay {
+                                    if settings.accent == choice {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 13, weight: .heavy))
+                                            .foregroundColor(choice.onColor)
+                                    }
+                                }
+                                .padding(3)
+                                .overlay(Circle().stroke(settings.accent == choice ? choice.color : Color.clear, lineWidth: 2))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(choice.title)
                     }
                 }
             }
-            .navigationTitle(L("Settings"))
+            .padding(.vertical, 4)
+            Picker(selection: $settings.background) {
+                ForEach(BackgroundChoice.allCases) { choice in
+                    Text(choice.title).tag(choice)
+                }
+            } label: {
+                SettingLabel(title: L("Background"), symbol: "circle.lefthalf.filled", color: .indigo)
+            }
+            Picker(selection: $settings.language) {
+                Text(L("System")).tag(AppLanguage.system)
+                Text("English").tag(AppLanguage.en)
+                Text("Français").tag(AppLanguage.fr)
+            } label: {
+                SettingLabel(title: L("App language"), symbol: "globe", color: .blue)
+            }
+            Picker(selection: $settings.startTab) {
+                ForEach(AppTab.allCases.filter { $0 != .settings }) { tab in
+                    Text(tab.title).tag(tab)
+                }
+            } label: {
+                SettingLabel(title: L("Open the app on"), symbol: "house.fill", color: .teal)
+            }
         }
+        .listRowBackground(Theme.card)
+    }
+
+    private var playback: some View {
+        Section(L("Playback")) {
+            Picker(selection: $settings.maxQuality) {
+                Text(L("Auto")).tag(0)
+                Text("1080p").tag(1080)
+                Text("720p").tag(720)
+                Text("480p").tag(480)
+                Text("360p").tag(360)
+                Text("160p").tag(160)
+            } label: {
+                SettingLabel(title: L("Maximum quality"), symbol: "tv.fill", color: .purple)
+            }
+            Toggle(isOn: $settings.resumeVods) {
+                SettingLabel(title: L("Resume VODs where I left off"), symbol: "play.circle.fill", color: .green)
+            }
+            Toggle(isOn: $settings.autoPiP) {
+                SettingLabel(title: L("Picture in picture when leaving the app"), symbol: "pip.fill", color: .blue)
+            }
+        }
+        .listRowBackground(Theme.card)
+    }
+
+    private var chat: some View {
+        Section {
+            Toggle(isOn: $settings.chatVisible) {
+                SettingLabel(title: L("Show chat"), symbol: "bubble.left.fill")
+            }
+            Toggle(isOn: $settings.chatReplay) {
+                SettingLabel(title: L("Chat replay on VODs"), symbol: "bubble.left.and.text.bubble.right.fill", color: .blue)
+            }
+            Picker(selection: $settings.landscapeChat) {
+                ForEach(LandscapeChat.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            } label: {
+                SettingLabel(title: L("Chat in landscape"), symbol: "rectangle.landscape.rotate", color: .indigo)
+            }
+            Stepper(value: $settings.chatFontSize, in: 11...22, step: 1) {
+                SettingLabel(title: "\(L("Text size")) · \(Int(settings.chatFontSize))", symbol: "textformat.size", color: .gray)
+            }
+            Toggle(isOn: $settings.chatTimestamps) {
+                SettingLabel(title: L("Timestamps"), symbol: "clock.fill", color: .gray)
+            }
+            Toggle(isOn: $settings.sevenTV) {
+                SettingLabel(title: L("7TV emotes"), symbol: "face.smiling.inverse", color: .cyan)
+            }
+            Toggle(isOn: $settings.animatedEmotes) {
+                SettingLabel(title: L("Animated emotes"), symbol: "sparkles", color: .pink)
+            }
+            Toggle(isOn: $settings.subAlerts) {
+                SettingLabel(title: L("Subs, gifts and hosts"), symbol: "gift.fill", color: .orange)
+            }
+            Toggle(isOn: $settings.hideCommands) {
+                SettingLabel(title: L("Hide bot commands (!…)"), symbol: "terminal.fill", color: .gray)
+            }
+            Toggle(isOn: $settings.hideRepeats) {
+                SettingLabel(title: L("Hide repeated messages"), symbol: "repeat", color: .gray)
+            }
+            NavigationLink(value: Route.blockList) {
+                HStack {
+                    SettingLabel(title: L("Hidden users and words"), symbol: "hand.raised.fill", color: .red)
+                    Spacer()
+                    if filterCount > 0 {
+                        Text("\(filterCount)").foregroundStyle(.secondary)
+                    }
+                }
+            }
+        } header: {
+            Text(L("Chat"))
+        } footer: {
+            Text(L("Animated emotes stay still in Low Power Mode."))
+        }
+        .listRowBackground(Theme.card)
+    }
+}
+
+/// Pseudos et mots masqués dans le chat.
+struct BlockListView: View {
+    @ObservedObject private var settings = Settings.shared
+    @State private var user = ""
+    @State private var word = ""
+
+    var body: some View {
+        Form {
+            Section {
+                HStack {
+                    TextField(L("Username"), text: $user)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onSubmit(addUser)
+                    Button(L("Add"), action: addUser)
+                        .buttonStyle(.borderless)
+                        .disabled(user.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                ForEach(settings.blockedUsers, id: \.self) { name in
+                    Text("@\(name)")
+                }
+                .onDelete { settings.blockedUsers.remove(atOffsets: $0) }
+            } header: {
+                Text(L("Hidden users"))
+            } footer: {
+                Text(L("Their messages are hidden in every chat. Swipe to remove."))
+            }
+            .listRowBackground(Theme.card)
+            Section {
+                HStack {
+                    TextField(L("Word or phrase"), text: $word)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onSubmit(addWord)
+                    Button(L("Add"), action: addWord)
+                        .buttonStyle(.borderless)
+                        .disabled(word.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                ForEach(settings.blockedWords, id: \.self) { item in
+                    Text(item)
+                }
+                .onDelete { settings.blockedWords.remove(atOffsets: $0) }
+            } header: {
+                Text(L("Hidden words"))
+            } footer: {
+                Text(L("Messages containing these words are hidden. Swipe to remove."))
+            }
+            .listRowBackground(Theme.card)
+        }
+        .scrollContentBackground(.hidden)
+        .pageBackground()
+        .navigationTitle(L("Hidden users and words"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func addUser() {
+        settings.block(user: user)
+        user = ""
+    }
+
+    private func addWord() {
+        settings.block(word: word)
+        word = ""
     }
 }

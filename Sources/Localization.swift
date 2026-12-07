@@ -1,52 +1,5 @@
 import Foundation
 
-/// Langue de l'app : celle de l'iPhone (anglais, ou français s'il est en
-/// français), ou choisie dans les réglages.
-enum AppLanguage: String, CaseIterable, Identifiable {
-    case system, en, fr
-    var id: String { rawValue }
-}
-
-/// Réglages, gardés sur l'iPhone.
-final class Settings: ObservableObject {
-    static let shared = Settings()
-    private let store = UserDefaults.standard
-
-    @Published var language: AppLanguage { didSet { store.set(language.rawValue, forKey: "language") } }
-    @Published var hideMature: Bool { didSet { store.set(hideMature, forKey: "hideMature") } }
-    /// Hauteur d'image maximale (0 : automatique).
-    @Published var maxQuality: Int { didSet { store.set(maxQuality, forKey: "maxQuality") } }
-    @Published var resumeVods: Bool { didSet { store.set(resumeVods, forKey: "resumeVods") } }
-    @Published var chatVisible: Bool { didSet { store.set(chatVisible, forKey: "chatVisible") } }
-    @Published var chatTimestamps: Bool { didSet { store.set(chatTimestamps, forKey: "chatTimestamps") } }
-    @Published var chatFontSize: Double { didSet { store.set(chatFontSize, forKey: "chatFontSize") } }
-    @Published var liveAlerts: Bool { didSet { store.set(liveAlerts, forKey: "liveAlerts") } }
-    /// Langue choisie dans l'accueil (nil : toutes).
-    @Published var homeLanguage: String? { didSet { store.set(homeLanguage, forKey: "homeLanguage") } }
-
-    init() {
-        language = AppLanguage(rawValue: store.string(forKey: "language") ?? "") ?? .system
-        hideMature = store.bool(forKey: "hideMature")
-        maxQuality = store.integer(forKey: "maxQuality")
-        resumeVods = store.object(forKey: "resumeVods") as? Bool ?? true
-        chatVisible = store.object(forKey: "chatVisible") as? Bool ?? true
-        chatTimestamps = store.bool(forKey: "chatTimestamps")
-        chatFontSize = store.object(forKey: "chatFontSize") as? Double ?? 15
-        liveAlerts = store.bool(forKey: "liveAlerts")
-        homeLanguage = store.string(forKey: "homeLanguage")
-    }
-
-    var isFrench: Bool {
-        switch language {
-        case .fr: return true
-        case .en: return false
-        case .system: return Locale.preferredLanguages.first?.hasPrefix("fr") ?? false
-        }
-    }
-
-    var locale: Locale { Locale(identifier: isFrench ? "fr_FR" : "en_US") }
-}
-
 /// Texte de l'interface : l'anglais (la clé), ou sa traduction française.
 func L(_ key: String) -> String {
     Settings.shared.isFrench ? (French.strings[key] ?? key) : key
@@ -60,22 +13,35 @@ func L(_ key: String, _ args: CVarArg...) -> String {
 enum French {
     static let strings: [String: String] = [
         // Onglets et titres
-        "Live": "Directs",
+        "Home": "Accueil",
         "Browse": "Catégories",
         "Search": "Recherche",
         "Following": "Suivis",
+        "Library": "Bibliothèque",
         "Settings": "Réglages",
         "Multi-view": "Multi-live",
         // Accueil, listes
         "All": "Toutes",
+        "Live now": "En direct",
+        "See all": "Tout voir",
         "Followed channels live": "Tes chaînes en direct",
+        "Continue watching": "Reprendre",
+        "Top categories": "Catégories populaires",
         "Recently watched": "Vu récemment",
+        "All live channels": "Tous les directs",
+        "The most watched lives right now": "Les directs les plus regardés en ce moment",
+        "No live streams right now.": "Aucun direct pour le moment.",
         "LIVE": "EN DIRECT",
         "%@ viewers": "%@ spectateurs",
+        "%@ watching": "%@ spectateurs",
         "%@ followers": "%@ abonnés",
         "%@ views": "%@ vues",
         "Retry": "Réessayer",
+        // Recherche
         "Search channels and categories": "Chercher une chaîne ou une catégorie",
+        "Find a channel or a category": "Trouve une chaîne ou une catégorie",
+        "Type at least 2 letters.": "Tape au moins 2 lettres.",
+        "Recent searches": "Recherches récentes",
         "Filter categories": "Filtrer les catégories",
         "Channels": "Chaînes",
         "Categories": "Catégories",
@@ -83,11 +49,14 @@ enum French {
         // Chaîne
         "VODs": "VODs",
         "Clips": "Clips",
+        "Clip": "Clip",
         "About": "À propos",
         "No VODs.": "Aucune VOD.",
         "No clips.": "Aucun clip.",
         "Follow": "Suivre",
+        "Followed": "Suivie",
         "Unfollow": "Ne plus suivre",
+        "Verified": "Vérifiée",
         "Share": "Partager",
         "Open on kick.com": "Ouvrir sur kick.com",
         "Add to multi-view": "Ajouter au multi-live",
@@ -104,43 +73,109 @@ enum French {
         // Lecteur
         "This channel is not live.": "Cette chaîne n’est pas en direct.",
         "The stream has ended.": "Le direct est terminé.",
+        "See the channel": "Voir la chaîne",
         "This VOD has no playable video.": "Cette VOD n’a pas de vidéo lisible.",
         "This clip has no playable video.": "Ce clip n’a pas de vidéo lisible.",
-        "Live for %@": "En direct depuis %@",
+        "Watch from the start": "Revoir depuis le début",
+        "Back to live": "Retour au direct",
+        "From the start": "Depuis le début",
+        "This live can't be watched from the start yet.": "Ce direct ne peut pas encore être revu depuis le début.",
         "Sleep timer": "Minuteur de veille",
         "Off": "Non",
         "%d min": "%d min",
         "Stops at %@": "Arrêt à %@",
         "Show chat": "Afficher le chat",
         "Hide chat": "Masquer le chat",
+        "Chat: %@": "Chat : %@",
         "Resumed at %@": "Reprise à %@",
         "Start over": "Reprendre au début",
+        "Save clip": "Enregistrer le clip",
+        "Remove from saved clips": "Retirer des clips enregistrés",
         // Chat
+        "Connecting…": "Connexion…",
+        "Live chat": "Chat en direct",
+        "Refreshed every 3 s": "Relu toutes les 3 s",
+        "Chat replay": "Relecture du chat",
+        "Chat replay follows the video.": "La relecture du chat suit la vidéo.",
+        "Waiting for messages…": "En attente de messages…",
         "Latest messages": "Derniers messages",
-        "Chat refreshes every 3 seconds.": "Le chat se relit toutes les 3 secondes.",
+        "Filters on": "Filtres actifs",
+        "Copy message": "Copier le message",
+        "Hide messages from %@": "Masquer les messages de %@",
+        "%@ subscribed": "%@ s’est abonné",
+        "%@ subscribed for %d months": "%@ s’est réabonné (%d mois)",
+        "%@ gifted a sub": "%@ a offert un abonnement",
+        "%@ gifted %d subs": "%@ a offert %d abonnements",
+        "%@ is hosting with %@ viewers": "%@ héberge le direct avec %@ spectateurs",
         // Suivis
-        "No followed channels yet. Tap the heart on a channel page to see it here.": "Aucune chaîne suivie. Touche le cœur sur la page d’une chaîne pour la retrouver ici.",
+        "%d live · %d followed": "%d en direct · %d suivies",
+        "Find a channel": "Trouver une chaîne",
+        "No followed channels yet.": "Aucune chaîne suivie.",
+        "Tap Follow on a channel page to see it here.": "Touche « Suivre » sur la page d’une chaîne pour la retrouver ici.",
+        "None of your channels are live.": "Aucune de tes chaînes n’est en direct.",
+        // Bibliothèque
+        "Saved clips": "Clips enregistrés",
+        "No saved clips.": "Aucun clip enregistré.",
+        "Tap the bookmark on a clip to keep it here.": "Touche le signet d’un clip pour le garder ici.",
+        "Remove": "Retirer",
+        "Your library is empty.": "Ta bibliothèque est vide.",
+        "VODs you start, clips you save and channels you watch show up here.": "Les VODs commencées, les clips enregistrés et les chaînes regardées apparaissent ici.",
+        "Up to 4 lives at once. Add them with a long press on a live.": "Jusqu’à 4 directs à la fois. Ajoute-les d’un appui long sur un direct.",
+        "Open (%d)": "Ouvrir (%d)",
         // Multi-live
         "Tap a stream to hear it.": "Touche un direct pour l’entendre.",
         "Close": "Fermer",
         "Clear": "Vider",
         // Réglages
-        "Language": "Langue",
+        "Appearance": "Apparence",
+        "Accent color": "Couleur d’accent",
+        "Green": "Vert",
+        "Lime": "Citron vert",
+        "Blue": "Bleu",
+        "Purple": "Violet",
+        "Pink": "Rose",
+        "Orange": "Orange",
+        "Gold": "Or",
+        "Background": "Fond",
+        "Carbon": "Carbone",
+        "Pure black": "Noir pur",
         "App language": "Langue de l’app",
         "System": "Système",
+        "Open the app on": "Ouvrir l’app sur",
         "Playback": "Lecture",
         "Maximum quality": "Qualité maximale",
         "Auto": "Automatique",
         "Resume VODs where I left off": "Reprendre les VODs où je m’étais arrêté",
+        "Picture in picture when leaving the app": "Image dans l’image en quittant l’app",
         "Chat": "Chat",
-        "Timestamps": "Heure des messages",
+        "Chat replay on VODs": "Relecture du chat des VODs",
+        "Chat in landscape": "Chat en paysage",
+        "Beside the video": "À côté de la vidéo",
+        "Over the video": "Sur la vidéo",
+        "Hidden": "Masqué",
         "Text size": "Taille du texte",
+        "Timestamps": "Heure des messages",
+        "7TV emotes": "Emotes 7TV",
+        "Animated emotes": "Emotes animées",
+        "Subs, gifts and hosts": "Abonnements, cadeaux et hosts",
+        "Hide bot commands (!…)": "Masquer les commandes de bots (!…)",
+        "Hide repeated messages": "Masquer les messages répétés",
+        "Hidden users and words": "Pseudos et mots masqués",
+        "Animated emotes stay still in Low Power Mode.": "Les emotes animées restent fixes en mode économie d’énergie.",
+        "Hidden users": "Pseudos masqués",
+        "Hidden words": "Mots masqués",
+        "Username": "Pseudo",
+        "Word or phrase": "Mot ou expression",
+        "Add": "Ajouter",
+        "Their messages are hidden in every chat. Swipe to remove.": "Leurs messages sont masqués dans tous les chats. Balaie pour retirer.",
+        "Messages containing these words are hidden. Swipe to remove.": "Les messages qui contiennent ces mots sont masqués. Balaie pour retirer.",
         "Hide 18+ streams": "Masquer les directs 18+",
         "Notifications": "Notifications",
         "Notify me when followed channels go live": "Me prévenir quand une chaîne suivie passe en direct",
-        "Checked in the background when iOS allows it (about every 15 minutes or more).": "Vérifié en arrière-plan quand iOS le permet (environ toutes les 15 minutes ou plus).",
+        "Checked in the background when iOS allows it (about every 15 minutes or more). Tap a notification to open the live.": "Vérifié en arrière-plan quand iOS le permet (environ toutes les 15 minutes ou plus). Touche une notification pour ouvrir le direct.",
         "History": "Historique",
         "Clear watch history": "Effacer l’historique",
+        "Clear recent searches": "Effacer les recherches récentes",
         "Version": "Version",
         "Source code": "Code source",
         "%@ is live": "%@ est en direct",

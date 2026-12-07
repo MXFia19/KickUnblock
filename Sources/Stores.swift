@@ -6,7 +6,19 @@ struct ChannelRef: Codable, Hashable {
     let name: String
     let avatar: String?
 
-    var avatarURL: URL? { avatar.flatMap(URL.init(string:)) }
+    var avatarURL: URL? { KImage.firstURL(avatar) }
+}
+
+/// Liste gardée sur l'iPhone, en JSON dans les réglages de l'app.
+enum Saved {
+    static func load<T: Decodable>(_ key: String, as type: T.Type) -> T? {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    static func save<T: Encodable>(_ value: T, _ key: String) {
+        if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: key) }
+    }
 }
 
 /// Chaînes suivies, gardées sur l'iPhone (pseudos en minuscules).
@@ -35,28 +47,19 @@ final class History: ObservableObject {
     @Published private(set) var channels: [ChannelRef]
 
     init() {
-        if let data = UserDefaults.standard.data(forKey: key),
-           let list = try? JSONDecoder().decode([ChannelRef].self, from: data) {
-            channels = list
-        } else {
-            channels = []
-        }
+        channels = Saved.load(key, as: [ChannelRef].self) ?? []
     }
 
     func add(_ ref: ChannelRef) {
         channels.removeAll { $0.slug == ref.slug }
         channels.insert(ref, at: 0)
         if channels.count > 20 { channels.removeLast(channels.count - 20) }
-        save()
+        Saved.save(channels, key)
     }
 
     func clear() {
         channels = []
-        save()
-    }
-
-    private func save() {
-        if let data = try? JSONEncoder().encode(channels) { UserDefaults.standard.set(data, forKey: key) }
+        Saved.save(channels, key)
     }
 }
 
@@ -77,6 +80,95 @@ enum VodProgress {
 
     static func clear() {
         UserDefaults.standard.removeObject(forKey: key)
+    }
+
+    /// Part déjà vue (0 à 1), si la VOD a été commencée.
+    static func fraction(_ vod: KVod) -> Double? {
+        guard let seconds = get(vod.id), vod.seconds > 0 else { return nil }
+        return min(1, seconds / vod.seconds)
+    }
+}
+
+/// VOD commencée, pour « Reprendre » dans la bibliothèque.
+struct WatchedVod: Codable, Hashable, Identifiable {
+    let vod: KVod
+    let channel: ChannelRef
+
+    var id: Int { vod.id }
+}
+
+/// VODs commencées et pas finies (20 au plus), la plus récente d'abord.
+final class ContinueWatching: ObservableObject {
+    static let shared = ContinueWatching()
+    private let key = "continueWatching"
+    @Published private(set) var items: [WatchedVod]
+
+    init() {
+        items = Saved.load(key, as: [WatchedVod].self) ?? []
+    }
+
+    func add(_ vod: KVod, _ channel: ChannelRef) {
+        items.removeAll { $0.id == vod.id }
+        items.insert(WatchedVod(vod: vod, channel: channel), at: 0)
+        if items.count > 20 { items.removeLast(items.count - 20) }
+        Saved.save(items, key)
+    }
+
+    func remove(_ id: Int) {
+        items.removeAll { $0.id == id }
+        Saved.save(items, key)
+    }
+
+    func clear() {
+        items = []
+        Saved.save(items, key)
+    }
+}
+
+/// Clips enregistrés, gardés sur l'iPhone.
+final class SavedClips: ObservableObject {
+    static let shared = SavedClips()
+    private let key = "savedClips"
+    @Published private(set) var clips: [KClip]
+
+    init() {
+        clips = Saved.load(key, as: [KClip].self) ?? []
+    }
+
+    func contains(_ clip: KClip) -> Bool { clips.contains { $0.id == clip.id } }
+
+    func toggle(_ clip: KClip) {
+        if contains(clip) {
+            clips.removeAll { $0.id == clip.id }
+        } else {
+            clips.insert(clip, at: 0)
+        }
+        Saved.save(clips, key)
+    }
+}
+
+/// Recherches récentes (10 au plus).
+final class SearchHistory: ObservableObject {
+    static let shared = SearchHistory()
+    private let key = "searchHistory"
+    @Published private(set) var terms: [String]
+
+    init() {
+        terms = UserDefaults.standard.stringArray(forKey: key) ?? []
+    }
+
+    func add(_ term: String) {
+        let t = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.count >= 2 else { return }
+        terms.removeAll { $0.lowercased() == t.lowercased() }
+        terms.insert(t, at: 0)
+        if terms.count > 10 { terms.removeLast(terms.count - 10) }
+        UserDefaults.standard.set(terms, forKey: key)
+    }
+
+    func clear() {
+        terms = []
+        UserDefaults.standard.set(terms, forKey: key)
     }
 }
 
@@ -102,4 +194,14 @@ final class MultiView: ObservableObject {
     }
 
     func clear() { slugs = [] }
+}
+
+/// Écran à ouvrir depuis l'extérieur (notification d'un direct).
+final class AppRouter: ObservableObject {
+    static let shared = AppRouter()
+    @Published var pendingLive: String?
+
+    func openLive(_ slug: String) {
+        pendingLive = slug.lowercased()
+    }
 }

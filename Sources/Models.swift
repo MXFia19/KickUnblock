@@ -2,9 +2,16 @@ import Foundation
 
 // Réponses de l'API de kick.com, lues avec `convertFromSnakeCase`
 // (session_title → sessionTitle). Presque tout est facultatif : Kick omet
-// des champs ou les met à null selon la réponse. Les listes sont lues
-// élément par élément : un élément d'une forme inattendue est écarté au lieu
-// de faire échouer toute la réponse.
+// des champs, les met à null ou change leur type selon la réponse. Les listes
+// sont lues élément par élément : un élément d'une forme inattendue est écarté
+// au lieu de faire échouer toute la réponse.
+
+extension KeyedDecodingContainer {
+    /// Valeur facultative qui ne fait jamais échouer la lecture (type inattendu : nil).
+    func lenient<T: Decodable>(_ type: T.Type, _ key: Key) -> T? {
+        (try? decodeIfPresent(type, forKey: key)) ?? nil
+    }
+}
 
 /// Liste dont les éléments illisibles sont écartés.
 struct LossyArray<Element: Decodable & Hashable>: Decodable, Hashable {
@@ -44,21 +51,106 @@ struct FlexInt: Decodable, Hashable {
     }
 }
 
-/// Image de Kick : `src` (miniatures), `url` ou `responsive` (bannières).
-struct KImage: Decodable, Hashable {
+/// Booléen que Kick donne parfois sous une autre forme : `verified` vaut
+/// `true` dans la fiche d'une chaîne, mais un objet dans la recherche.
+struct FlexBool: Decodable, Hashable {
+    let value: Bool
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let b = try? c.decode(Bool.self) {
+            value = b
+        } else if let i = try? c.decode(Int.self) {
+            value = i != 0
+        } else if let s = try? c.decode(String.self) {
+            value = ["true", "1", "yes"].contains(s.lowercased())
+        } else {
+            value = !c.decodeNil()
+        }
+    }
+}
+
+/// Image de Kick : `src` (miniatures), `url` ou `responsive` (bannières),
+/// parfois une simple adresse. `responsive` peut être une liste « srcset ».
+struct KImage: Codable, Hashable {
     let src: String?
     let url: String?
     let responsive: String?
 
-    var best: URL? { [src, url, responsive].compactMap { $0 }.first.flatMap(URL.init(string:)) }
+    enum CodingKeys: String, CodingKey {
+        case src, url, responsive
+    }
+
+    init(src: String?, url: String? = nil, responsive: String? = nil) {
+        self.src = src
+        self.url = url
+        self.responsive = responsive
+    }
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(), let text = try? single.decode(String.self) {
+            src = text
+            url = nil
+            responsive = nil
+            return
+        }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        src = c.lenient(String.self, .src)
+        url = c.lenient(String.self, .url)
+        responsive = c.lenient(String.self, .responsive)
+    }
+
+    var best: URL? {
+        for text in [src, url, responsive] {
+            if let found = KImage.firstURL(text) { return found }
+        }
+        return nil
+    }
+
+    /// Première adresse d'un texte (adresse seule ou liste « srcset »).
+    static func firstURL(_ text: String?) -> URL? {
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        let first = text.split(separator: ",").first.map(String.init) ?? text
+        let address = first.trimmingCharacters(in: .whitespaces).split(separator: " ").first.map(String.init) ?? first
+        let fixed = address.hasPrefix("//") ? "https:" + address : address
+        guard fixed.lowercased().hasPrefix("http") else { return nil }
+        return URL(string: fixed)
+    }
 }
 
-struct KCategory: Decodable, Hashable, Identifiable {
+/// Catégorie parente (« IRL », « Games »), avec son icône.
+struct KCategoryParent: Codable, Hashable {
+    let name: String?
+    let icon: String?
+}
+
+struct KCategory: Codable, Hashable, Identifiable {
     let id: Int
     let name: String
     let slug: String
     let viewers: Int?
     let banner: KImage?
+    let tags: [String]?
+    let category: KCategoryParent?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, slug, viewers, banner, tags, category
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let n = try? c.decode(Int.self, forKey: .id) {
+            id = n
+        } else {
+            id = Int(try c.decode(String.self, forKey: .id)) ?? 0
+        }
+        name = try c.decode(String.self, forKey: .name)
+        slug = try c.decode(String.self, forKey: .slug)
+        viewers = c.lenient(FlexInt.self, .viewers)?.value
+        banner = c.lenient(KImage.self, .banner)
+        tags = c.lenient([String].self, .tags)
+        category = c.lenient(KCategoryParent.self, .category)
+    }
 }
 
 /// Utilisateur derrière une chaîne : son image s'appelle `profilepic` (liste
@@ -76,8 +168,27 @@ struct KUser: Decodable, Hashable {
     let discord: String?
     let facebook: String?
 
+    enum CodingKeys: String, CodingKey {
+        case id, username, profilepic, profilePic, bio, twitter, instagram, youtube, tiktok, discord, facebook
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.lenient(FlexInt.self, .id)?.value
+        username = c.lenient(String.self, .username)
+        profilepic = c.lenient(String.self, .profilepic)
+        profilePic = c.lenient(String.self, .profilePic)
+        bio = c.lenient(String.self, .bio)
+        twitter = c.lenient(String.self, .twitter)
+        instagram = c.lenient(String.self, .instagram)
+        youtube = c.lenient(String.self, .youtube)
+        tiktok = c.lenient(String.self, .tiktok)
+        discord = c.lenient(String.self, .discord)
+        facebook = c.lenient(String.self, .facebook)
+    }
+
     var avatarString: String? { profilePic ?? profilepic }
-    var avatar: URL? { avatarString.flatMap(URL.init(string:)) }
+    var avatar: URL? { KImage.firstURL(avatarString) }
 }
 
 struct KChannelLite: Decodable, Hashable {
@@ -89,14 +200,20 @@ struct KChannelLite: Decodable, Hashable {
 /// Un direct de la liste des lives (accueil, catégorie).
 struct KLive: Decodable, Hashable, Identifiable {
     let id: Int
+    let channelId: Int?
     let sessionTitle: String?
     let viewerCount: Int?
     let startTime: String?
     let language: String?
     let isMature: Bool?
     let thumbnail: KImage?
-    let categories: [KCategory]?
+    let categories: LossyArray<KCategory>?
     let channel: KChannelLite?
+
+    var slug: String { channel?.slug ?? "" }
+    var name: String { channel?.user?.username ?? channel?.slug ?? "" }
+    var category: KCategory? { categories?.items.first }
+    var started: Date? { KDate.parse(startTime) }
 }
 
 /// Page de résultats (lives, catégories).
@@ -121,10 +238,14 @@ struct KLiveStream: Decodable, Hashable {
     let sessionTitle: String?
     let viewerCount: Int?
     let startTime: String?
+    let language: String?
     let isLive: Bool?
     let isMature: Bool?
-    let categories: [KCategory]?
+    let categories: LossyArray<KCategory>?
     let thumbnail: KImage?
+
+    var category: KCategory? { categories?.items.first }
+    var started: Date? { KDate.parse(startTime) }
 }
 
 struct KChatroom: Decodable, Hashable {
@@ -133,18 +254,29 @@ struct KChatroom: Decodable, Hashable {
 
 struct KChannel: Decodable, Hashable {
     let id: Int
+    let userId: Int?
     let slug: String
     let playbackUrl: String?
     let followersCount: FlexInt?
+    let verified: FlexBool?
     let user: KUser?
     let livestream: KLiveStream?
     let chatroom: KChatroom?
     let bannerImage: KImage?
+    let offlineBannerImage: KImage?
     let recentCategories: LossyArray<KCategory>?
 
     var name: String { user?.username ?? slug }
-    var isLive: Bool { livestream?.isLive ?? (livestream != nil) }
+    var isLive: Bool { livestream.map { $0.isLive ?? true } ?? false }
+    var isVerified: Bool { verified?.value ?? false }
+    var broadcasterId: Int? { userId ?? user?.id }
     var ref: ChannelRef { ChannelRef(slug: slug, name: name, avatar: user?.avatarString) }
+    var banner: URL? { bannerImage?.best ?? offlineBannerImage?.best }
+
+    /// Image du direct : celle de Kick, sinon l'aperçu que sert web.kick.com.
+    var liveThumbnail: URL? {
+        livestream?.thumbnail?.best ?? URL(string: "https://web.kick.com/api/v1/channels/\(id)/thumbnail.jpeg?height=720")
+    }
 }
 
 struct KSearch: Decodable {
@@ -167,24 +299,76 @@ struct KSearchChannel: Decodable, Hashable, Identifiable {
     let slug: String
     let isLive: Bool?
     let followersCount: FlexInt?
+    let verified: FlexBool?
     let user: KUser?
+
+    var name: String { user?.username ?? slug }
 }
 
-/// VOD d'une chaîne : un ancien direct, avec `source` (playlist HLS).
-struct KVod: Decodable, Hashable, Identifiable {
+/// VOD d'une chaîne : un ancien direct. `source` (playlist HLS) n'est plus
+/// donnée par Kick : l'adresse est relue sur web.kick.com (KickAPI.vodURL).
+struct KVod: Codable, Hashable, Identifiable {
     let id: Int
+    let channelId: Int?
     let sessionTitle: String?
     let source: String?
     let duration: Int?          // millisecondes
     let startTime: String?
+    let isLive: Bool?
     let thumbnail: KImage?
     let categories: [KCategory]?
     let video: KVideoMeta?
+
+    enum CodingKeys: String, CodingKey {
+        case id, channelId, sessionTitle, source, duration, startTime, isLive, thumbnail, categories, video
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        channelId = c.lenient(Int.self, .channelId)
+        sessionTitle = c.lenient(String.self, .sessionTitle)
+        source = c.lenient(String.self, .source)
+        duration = c.lenient(Int.self, .duration)
+        startTime = c.lenient(String.self, .startTime)
+        isLive = c.lenient(Bool.self, .isLive)
+        thumbnail = c.lenient(KImage.self, .thumbnail)
+        categories = c.lenient(LossyArray<KCategory>.self, .categories)?.items
+        video = c.lenient(KVideoMeta.self, .video)
+    }
+
+    var seconds: Double { Double(duration ?? 0) / 1000 }
+    var started: Date? { KDate.parse(startTime) }
+    var category: KCategory? { categories?.first }
 }
 
-struct KVideoMeta: Decodable, Hashable {
+struct KVideoMeta: Codable, Hashable {
     let uuid: String?
     let views: Int?
+}
+
+/// Enregistrement d'un direct sur web.kick.com (VOD, ou direct en cours) :
+/// son adresse de lecture n'est donnée que par la fiche détaillée.
+struct KRecording: Decodable, Hashable {
+    let id: String
+    let title: String?
+    let startTime: String?
+    let recordingUrl: String?
+    let isLive: Bool?
+
+    var started: Date? { KDate.parse(startTime) }
+    var url: URL? {
+        guard let text = recordingUrl, text.lowercased().hasPrefix("http") else { return nil }
+        return URL(string: text)
+    }
+}
+
+struct KRecordingList: Decodable {
+    let data: LossyArray<KRecording>
+}
+
+struct KRecordingDetail: Decodable {
+    let data: KRecording
 }
 
 struct KClipsPage: Decodable {
@@ -202,7 +386,7 @@ struct KClipsPage: Decodable {
     }
 }
 
-struct KClip: Decodable, Hashable, Identifiable {
+struct KClip: Codable, Hashable, Identifiable {
     let id: String
     let title: String?
     let videoUrl: String?
@@ -213,13 +397,37 @@ struct KClip: Decodable, Hashable, Identifiable {
     let createdAt: String?
     let channel: KClipChannel?
     let category: KCategory?
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, videoUrl, clipUrl, thumbnailUrl, duration, views, createdAt, channel, category
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = c.lenient(String.self, .title)
+        videoUrl = c.lenient(String.self, .videoUrl)
+        clipUrl = c.lenient(String.self, .clipUrl)
+        thumbnailUrl = c.lenient(String.self, .thumbnailUrl)
+        duration = c.lenient(FlexInt.self, .duration)?.value
+        views = c.lenient(FlexInt.self, .views)?.value
+        createdAt = c.lenient(String.self, .createdAt)
+        channel = c.lenient(KClipChannel.self, .channel)
+        category = c.lenient(KCategory.self, .category)
+    }
+
+    var thumbnail: URL? { KImage.firstURL(thumbnailUrl) }
+    var playURL: URL? { KImage.firstURL(videoUrl) ?? KImage.firstURL(clipUrl) }
+    var created: Date? { KDate.parse(createdAt) }
 }
 
-struct KClipChannel: Decodable, Hashable {
+struct KClipChannel: Codable, Hashable {
     let slug: String?
     let username: String?
     let profilePicture: String?
 }
+
+// MARK: - Chat
 
 struct KMessagesResponse: Decodable {
     let data: KMessagesData?
@@ -227,39 +435,84 @@ struct KMessagesResponse: Decodable {
 
 struct KMessagesData: Decodable {
     let messages: [KChatMessage]
+    let cursor: String?
 
     enum CodingKeys: String, CodingKey {
-        case messages
+        case messages, cursor
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         messages = (try? c.decode(LossyArray<KChatMessage>.self, forKey: .messages))?.items ?? []
+        if let text = c.lenient(String.self, .cursor) {
+            cursor = text
+        } else if let number = c.lenient(Int64.self, .cursor) {
+            cursor = String(number)
+        } else {
+            cursor = nil
+        }
     }
 }
 
-struct KChatMessage: Decodable, Hashable, Identifiable {
-    let id: String
-    let content: String?
-    let createdAt: String?
-    let type: String?
-    let metadata: String?
-    let sender: KSender?
-}
-
-/// Message auquel un message répond (`metadata`, texte JSON).
+/// Message auquel un message répond.
 struct KReply: Hashable {
     let username: String
     let content: String
 }
 
-extension KChatMessage {
-    var reply: KReply? {
-        guard type == "reply", let data = metadata?.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let sender = json["original_sender"] as? [String: Any],
-              let original = json["original_message"] as? [String: Any] else { return nil }
-        return KReply(username: sender["username"] as? String ?? "?", content: original["content"] as? String ?? "")
+/// Message du chat, lu dans l'historique (`metadata` en texte JSON) ou en
+/// temps réel (`metadata` en objet).
+struct KChatMessage: Decodable, Hashable, Identifiable {
+    let id: String
+    let content: String?
+    let createdAt: String?
+    let type: String?
+    let sender: KSender?
+    let reply: KReply?
+    let date: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case id, content, createdAt, type, sender, metadata
+    }
+
+    private struct Meta: Decodable {
+        let originalSender: Person?
+        let originalMessage: Original?
+        struct Person: Decodable { let username: String? }
+        struct Original: Decodable { let content: String? }
+    }
+
+    init(id: String, content: String?, createdAt: String?, type: String?, sender: KSender?, reply: KReply? = nil) {
+        self.id = id
+        self.content = content
+        self.createdAt = createdAt
+        self.type = type
+        self.sender = sender
+        self.reply = reply
+        self.date = KDate.parse(createdAt)
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        content = c.lenient(String.self, .content)
+        createdAt = c.lenient(String.self, .createdAt)
+        type = c.lenient(String.self, .type)
+        sender = c.lenient(KSender.self, .sender)
+        date = KDate.parse(createdAt)
+        var meta: Meta?
+        if let text = c.lenient(String.self, .metadata), let data = text.data(using: .utf8) {
+            let d = JSONDecoder()
+            d.keyDecodingStrategy = .convertFromSnakeCase
+            meta = try? d.decode(Meta.self, from: data)
+        } else {
+            meta = c.lenient(Meta.self, .metadata)
+        }
+        if type == "reply", let meta, let original = meta.originalMessage {
+            reply = KReply(username: meta.originalSender?.username ?? "?", content: original.content ?? "")
+        } else {
+            reply = nil
+        }
     }
 }
 

@@ -1,4 +1,5 @@
 import AVKit
+import Combine
 import SwiftUI
 
 /// Ce que lit le lecteur.
@@ -34,8 +35,8 @@ final class PiPKeeper: NSObject, AVPlayerViewControllerDelegate {
     }
 }
 
-/// Lecteur d'iOS (plein écran, image dans l'image, AirPlay, vitesse des VODs).
-/// Sans commandes : tuiles du multi-live.
+/// Lecteur d'iOS (plein écran, image dans l'image, AirPlay, vitesse des VODs,
+/// sous-titres quand Kick en donne). Sans commandes : tuiles du multi-live.
 struct VideoPlayerView: UIViewControllerRepresentable {
     let player: AVPlayer
     var controls = true
@@ -46,25 +47,31 @@ struct VideoPlayerView: UIViewControllerRepresentable {
         controller.videoGravity = .resizeAspect
         controller.showsPlaybackControls = controls
         controller.allowsPictureInPicturePlayback = controls
-        controller.canStartPictureInPictureAutomaticallyFromInline = controls
+        controller.canStartPictureInPictureAutomaticallyFromInline = controls && Settings.shared.autoPiP
         if controls { controller.delegate = PiPKeeper.shared }
         return controller
     }
 
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
         if controller.player !== player { controller.player = player }
+        controller.canStartPictureInPictureAutomaticallyFromInline = controls && Settings.shared.autoPiP
     }
 }
 
-/// Lecteur avec la qualité maximale des réglages.
-func makePlayer(_ url: URL, maxHeight: Int = Settings.shared.maxQuality) -> AVPlayer {
+/// Vidéo à lire, limitée à la qualité maximale des réglages.
+func makeItem(_ url: URL, maxHeight: Int = Settings.shared.maxQuality) -> AVPlayerItem {
     let item = AVPlayerItem(url: url)
     if maxHeight > 0 {
         item.preferredMaximumResolution = CGSize(width: Double(maxHeight) * 16 / 9, height: Double(maxHeight))
         let rates: [Int: Double] = [1080: 8_000_000, 720: 4_500_000, 480: 2_000_000, 360: 1_000_000, 160: 400_000]
         item.preferredPeakBitRate = rates[maxHeight] ?? 0
     }
-    return AVPlayer(playerItem: item)
+    return item
+}
+
+/// Lecteur avec la qualité maximale des réglages.
+func makePlayer(_ url: URL, maxHeight: Int = Settings.shared.maxQuality) -> AVPlayer {
+    AVPlayer(playerItem: makeItem(url, maxHeight: maxHeight))
 }
 
 @MainActor
@@ -75,8 +82,22 @@ final class WatchModel: ObservableObject {
     @Published private(set) var ended = false
     @Published private(set) var sleepAt: Date?
     @Published private(set) var resumedAt: Double?
+    /// Direct revu depuis son début (enregistrement en cours de Kick).
+    @Published private(set) var rewound = false
+    /// Passage du direct à son début, ou l'inverse.
+    @Published private(set) var switching = false
+    /// Message bref posé sur la vidéo.
+    @Published private(set) var notice: String?
+    /// Position de la vidéo, chaque seconde (relecture du chat).
+    var onTick: (@MainActor (Double) -> Void)?
+
+    private var liveSlug: String?
+    private var vodId: Int?
+    private var vodLength: Double = 0
+    private var lastSaved: Double = 0
     private var refreshTask: Task<Void, Never>?
     private var sleepTask: Task<Void, Never>?
+    private var noticeTask: Task<Void, Never>?
     private var timeObserver: Any?
 
     /// Flux du direct (adresse relue à chaque ouverture : son jeton expire),
@@ -85,6 +106,8 @@ final class WatchModel: ObservableObject {
         guard player == nil, error == nil else { return }
         switch source {
         case .live(let slug):
+            liveSlug = slug
+            ended = false
             do {
                 let c = try await KickAPI.channel(slug)
                 channel = c
@@ -93,66 +116,132 @@ final class WatchModel: ObservableObject {
                     error = L("This channel is not live.")
                     return
                 }
-                let p = makePlayer(url)
-                player = p
-                p.play()
+                play(makePlayer(url))
                 refresh(slug)
             } catch {
                 self.error = KickAPI.message(error)
             }
         case .vod(let vod, let ref):
+            vodId = vod.id
+            vodLength = vod.seconds
             History.shared.add(ref)
-            guard let text = vod.source, let url = URL(string: text) else {
-                error = L("This VOD has no playable video.")
-                return
-            }
-            let p = makePlayer(url)
-            if Settings.shared.resumeVods, let saved = VodProgress.get(vod.id), saved > 30 {
-                let total = Double(vod.duration ?? 0) / 1000
-                if total == 0 || saved < total - 30 {
+            ContinueWatching.shared.add(vod, ref)
+            do {
+                let url = try await KickAPI.vodURL(vod)
+                let p = makePlayer(url)
+                if Settings.shared.resumeVods, let saved = VodProgress.get(vod.id), saved > 30,
+                   vod.seconds == 0 || saved < vod.seconds - 30 {
                     _ = await p.seek(to: CMTime(seconds: saved, preferredTimescale: 1))
                     resumedAt = saved
+                    lastSaved = saved
                     Task { [weak self] in
                         try? await Task.sleep(nanoseconds: 8_000_000_000)
                         self?.resumedAt = nil
                     }
                 }
+                play(p)
+            } catch {
+                self.error = KickAPI.message(error)
             }
-            let vodId = vod.id
-            timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 10, preferredTimescale: 1), queue: .main) { time in
-                let seconds = time.seconds
-                if seconds.isFinite, seconds > 5 { VodProgress.set(vodId, seconds) }
-            }
-            player = p
-            p.play()
+            // Fiche de la chaîne : image, badge vérifié, emotes 7TV du chat.
+            channel = try? await KickAPI.channel(ref.slug)
         case .clip(let clip):
             if let slug = clip.channel?.slug {
                 History.shared.add(ChannelRef(slug: slug, name: clip.channel?.username ?? slug, avatar: clip.channel?.profilePicture))
             }
-            guard let text = clip.videoUrl ?? clip.clipUrl, let url = URL(string: text) else {
+            guard let url = clip.playURL else {
                 error = L("This clip has no playable video.")
                 return
             }
-            let p = makePlayer(url)
-            player = p
-            p.play()
+            play(makePlayer(url))
+            if let slug = clip.channel?.slug { channel = try? await KickAPI.channel(slug) }
         }
     }
 
-    /// Spectateurs et titre relus chaque minute ; direct fini : lecteur arrêté.
+    private func play(_ p: AVPlayer) {
+        player = p
+        timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 600), queue: .main) { [weak self] time in
+            let seconds = time.seconds
+            Task { @MainActor [weak self] in self?.tick(seconds) }
+        }
+        p.play()
+    }
+
+    /// Chaque seconde : chat de la VOD, et avancement gardé toutes les 10 s.
+    private func tick(_ seconds: Double) {
+        guard seconds.isFinite, seconds >= 0 else { return }
+        onTick?(seconds)
+        if let id = vodId, seconds > 5, abs(seconds - lastSaved) >= 10 {
+            VodProgress.set(id, seconds)
+            lastSaved = seconds
+        }
+    }
+
+    /// Spectateurs et titre relus chaque minute ; direct fini : lecteur arrêté
+    /// (sauf si on le revoit depuis le début).
     private func refresh(_ slug: String) {
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 60_000_000_000)
                 guard !Task.isCancelled, let c = try? await KickAPI.channel(slug) else { continue }
-                self?.channel = c
+                guard let self else { return }
+                self.channel = c
                 if !c.isLive {
-                    self?.ended = true
-                    self?.player?.pause()
+                    self.ended = true
+                    if !self.rewound { self.player?.pause() }
                     return
                 }
             }
+        }
+    }
+
+    /// Direct revu depuis son début : l'enregistrement que Kick fait pendant
+    /// le direct, lu comme une VOD (on peut y avancer et reculer).
+    func watchFromStart() async {
+        guard let c = channel, let player, !switching, !rewound else { return }
+        switching = true
+        defer { switching = false }
+        do {
+            let url = try await KickAPI.liveRecordingURL(channelId: c.id)
+            player.replaceCurrentItem(with: makeItem(url))
+            rewound = true
+            player.play()
+        } catch {
+            show(L("This live can't be watched from the start yet."))
+        }
+    }
+
+    /// Retour au direct (adresse relue : son jeton expire).
+    func backToLive() async {
+        guard let slug = liveSlug, let player, !switching, rewound else { return }
+        switching = true
+        defer { switching = false }
+        let fresh = try? await KickAPI.channel(slug)
+        if let fresh { channel = fresh }
+        guard let c = fresh ?? channel, c.isLive, let text = c.playbackUrl, let url = URL(string: text) else {
+            ended = true
+            show(L("The stream has ended."))
+            return
+        }
+        player.replaceCurrentItem(with: makeItem(url))
+        rewound = false
+        player.play()
+    }
+
+    /// Fin de la vidéo : revu depuis le début, on rejoint le direct.
+    func itemEnded(_ item: AVPlayerItem?) {
+        guard rewound, let item, item === player?.currentItem else { return }
+        Task { await self.backToLive() }
+    }
+
+    private func show(_ text: String) {
+        notice = text
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.notice = nil
         }
     }
 
@@ -177,18 +266,30 @@ final class WatchModel: ObservableObject {
         resumedAt = nil
     }
 
+    /// Avancement de la VOD ; finie : retirée de « Reprendre ».
+    private func saveProgress() {
+        guard let id = vodId, let seconds = player?.currentTime().seconds, seconds.isFinite, seconds > 5 else { return }
+        VodProgress.set(id, seconds)
+        if vodLength > 0, seconds > vodLength - 60 { ContinueWatching.shared.remove(id) }
+    }
+
     func stop() {
+        saveProgress()
         refreshTask?.cancel()
         refreshTask = nil
         sleepTask?.cancel()
         sleepTask = nil
+        noticeTask?.cancel()
+        noticeTask = nil
         sleepAt = nil
+        notice = nil
         if let observer = timeObserver {
             player?.removeTimeObserver(observer)
             timeObserver = nil
         }
         player?.pause()
         player = nil
+        rewound = false
     }
 }
 
@@ -198,13 +299,30 @@ struct WatchView: View {
     @StateObject private var chat = ChatModel()
     @ObservedObject private var settings = Settings.shared
     @ObservedObject private var multi = MultiView.shared
+    @ObservedObject private var follows = Follows.shared
+    @ObservedObject private var savedClips = SavedClips.shared
+    @State private var wide = false
 
     private var isLive: Bool {
         if case .live = source { return true }
         return false
     }
 
-    private var showChat: Bool { isLive && settings.chatVisible }
+    private var clip: KClip? {
+        if case .clip(let clip) = source { return clip }
+        return nil
+    }
+
+    /// Chat possible : direct, ou VOD avec la relecture du chat.
+    private var chatAvailable: Bool {
+        switch source {
+        case .live: return true
+        case .vod: return settings.chatReplay
+        case .clip: return false
+        }
+    }
+
+    private var chatShown: Bool { chatAvailable && settings.chatVisible }
 
     private var slug: String? {
         switch source {
@@ -216,36 +334,34 @@ struct WatchView: View {
 
     var body: some View {
         GeometryReader { geo in
-            if geo.size.width > geo.size.height {
-                // Paysage : la vidéo en grand, le chat sur le côté.
-                HStack(spacing: 0) {
-                    video
-                    if showChat {
-                        Divider()
-                        ChatView(model: chat).frame(width: min(340, geo.size.width * 0.34))
-                    }
-                }
-            } else {
-                VStack(spacing: 0) {
-                    video.aspectRatio(16 / 9, contentMode: .fit)
-                    info
-                        .padding(.horizontal)
-                        .padding(.vertical, 10)
-                    if showChat {
-                        Divider()
-                        ChatView(model: chat)
-                    } else {
-                        Spacer(minLength: 0)
-                    }
+            let landscape = geo.size.width > geo.size.height
+            Group {
+                if landscape {
+                    landscapeLayout(geo.size)
+                } else {
+                    portraitLayout
                 }
             }
+            .onAppear { wide = landscape }
+            .onChange(of: landscape) { wide = $0 }
         }
+        .pageBackground()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .toolbar { toolbar }
         .task {
+            let chatModel = chat
+            model.onTick = { [weak chatModel] seconds in chatModel?.replay(at: seconds) }
             await model.start(source)
-            if isLive, let id = model.channel?.id { chat.start(channelId: id) }
+            configureChat()
+        }
+        .onChange(of: settings.chatVisible) { _ in configureChat() }
+        .onChange(of: model.rewound) { _ in configureChat() }
+        .onReceive(
+            NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification).receive(on: DispatchQueue.main)
+        ) { note in
+            model.itemEnded(note.object as? AVPlayerItem)
         }
         .onDisappear {
             chat.stop()
@@ -253,13 +369,77 @@ struct WatchView: View {
         }
     }
 
-    private var title: String {
+    /// Chat du direct en temps réel ; relecture pour une VOD ou un direct
+    /// revu depuis le début.
+    private func configureChat() {
+        guard chatShown else {
+            chat.stop()
+            return
+        }
         switch source {
-        case .live(let slug): return model.channel?.name ?? slug
-        case .vod(_, let ref): return ref.name
-        case .clip(let clip): return clip.channel?.username ?? L("Clips")
+        case .live:
+            guard let c = model.channel, c.isLive || model.rewound else { return }
+            if model.rewound, let start = c.livestream?.started {
+                chat.startReplay(channelId: c.id, startedAt: start, broadcasterId: c.broadcasterId)
+            } else {
+                chat.startLive(channelId: c.id, chatroomId: c.chatroom?.id, broadcasterId: c.broadcasterId)
+            }
+        case .vod(let vod, _):
+            guard let channelId = vod.channelId ?? model.channel?.id, let start = vod.started else {
+                chat.stop()
+                return
+            }
+            chat.startReplay(channelId: channelId, startedAt: start, broadcasterId: model.channel?.broadcasterId)
+        case .clip:
+            chat.stop()
         }
     }
+
+    // MARK: Mises en page
+
+    private var portraitLayout: some View {
+        VStack(spacing: 0) {
+            video.aspectRatio(16 / 9, contentMode: .fit)
+            infoStrip
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+            if chatShown {
+                ChatView(model: chat)
+                    .background(Theme.surface)
+                    .overlay(alignment: .top) {
+                        Rectangle().fill(Theme.stroke).frame(height: 1)
+                    }
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    /// Paysage : la vidéo en grand ; le chat à côté, posé dessus ou masqué.
+    @ViewBuilder
+    private func landscapeLayout(_ size: CGSize) -> some View {
+        let mode = chatShown ? settings.landscapeChat : .hidden
+        switch mode {
+        case .side:
+            HStack(spacing: 0) {
+                video
+                ChatView(model: chat)
+                    .frame(width: min(340, size.width * 0.34))
+                    .background(Theme.surface)
+            }
+        case .overlay:
+            video.overlay(alignment: .leading) {
+                ChatView(model: chat, overlay: true)
+                    .frame(width: min(320, size.width * 0.32), height: size.height * 0.62)
+                    .padding(.leading, 8)
+                    .allowsHitTesting(false)
+            }
+        case .hidden:
+            video
+        }
+    }
+
+    // MARK: Vidéo
 
     private var video: some View {
         ZStack {
@@ -267,21 +447,38 @@ struct WatchView: View {
             if let player = model.player {
                 VideoPlayerView(player: player)
             } else if let error = model.error {
-                Text(error)
-                    .font(.subheadline)
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.secondary)
-                    .padding()
-            } else {
-                ProgressView()
-            }
-            if model.ended {
-                VStack(spacing: 8) {
-                    Image(systemName: "dot.radiowaves.left.and.right").font(.title2)
-                    Text(L("The stream has ended.")).font(.subheadline.weight(.semibold))
+                VStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.title2)
+                        .foregroundColor(Theme.accent)
+                    Text(error)
+                        .font(.subheadline)
+                        .multilineTextAlignment(.center)
+                        .foregroundColor(.white.opacity(0.75))
                 }
                 .padding()
-                .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                ProgressView().tint(.white)
+            }
+            if model.ended && !model.rewound {
+                endedCard
+            }
+            if model.switching {
+                ProgressView()
+                    .tint(.white)
+                    .padding(16)
+                    .background(.black.opacity(0.6), in: Circle())
+            }
+        }
+        .overlay(alignment: .top) {
+            if let notice = model.notice {
+                Text(notice)
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(.black.opacity(0.75), in: Capsule())
+                    .foregroundColor(.white)
+                    .padding(.top, 10)
             }
         }
         .overlay(alignment: .topLeading) {
@@ -294,75 +491,190 @@ struct WatchView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(.black.opacity(0.7), in: Capsule())
+                        .foregroundColor(.white)
                 }
                 .padding(10)
             }
         }
     }
 
-    @ViewBuilder
-    private var info: some View {
+    private var endedCard: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "moon.stars.fill").font(.title2)
+            Text(L("The stream has ended.")).font(.subheadline.weight(.semibold))
+            if let slug {
+                NavigationLink(value: Route.channel(slug)) {
+                    Text(L("See the channel"))
+                }
+                .buttonStyle(PillButtonStyle())
+            }
+        }
+        .padding(18)
+        .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .foregroundColor(.white)
+    }
+
+    // MARK: Infos sous la vidéo
+
+    private var channelName: String {
+        if let name = model.channel?.name { return name }
         switch source {
-        case .live(let slug):
-            VStack(alignment: .leading, spacing: 4) {
-                Text(model.channel?.livestream?.sessionTitle ?? "")
-                    .font(.subheadline.weight(.semibold))
+        case .live(let slug): return slug
+        case .vod(_, let ref): return ref.name
+        case .clip(let clip): return clip.channel?.username ?? clip.channel?.slug ?? ""
+        }
+    }
+
+    private var avatarURL: URL? {
+        if let url = model.channel?.user?.avatar { return url }
+        switch source {
+        case .live: return nil
+        case .vod(_, let ref): return ref.avatarURL
+        case .clip(let clip): return KImage.firstURL(clip.channel?.profilePicture)
+        }
+    }
+
+    private var videoTitle: String? {
+        switch source {
+        case .live: return model.channel?.livestream?.sessionTitle
+        case .vod(let vod, _): return vod.sessionTitle
+        case .clip(let clip): return clip.title
+        }
+    }
+
+    private var infoStrip: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            channelLine
+            if let text = videoTitle, !text.isEmpty {
+                Text(text)
+                    .font(.system(size: 16, weight: .bold))
                     .lineLimit(2)
-                HStack(spacing: 8) {
-                    NavigationLink(value: Route.channel(slug)) {
-                        Text(model.channel?.name ?? slug).font(.caption.weight(.semibold))
-                    }
-                    if let live = model.channel?.livestream {
-                        Text([live.categories?.first?.name, L("%@ viewers", Fmt.count(live.viewerCount))]
-                            .compactMap { $0 }.joined(separator: " · "))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                if let start = KDate.parse(model.channel?.livestream?.startTime), !model.ended {
-                    TimelineView(.periodic(from: Date(), by: 1)) { context in
-                        Text(L("Live for %@", Fmt.clock(max(0, Int(context.date.timeIntervalSince(start))))))
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        case .vod(let vod, let ref):
-            VStack(alignment: .leading, spacing: 4) {
-                Text(vod.sessionTitle ?? "VOD")
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(3)
-                HStack(spacing: 8) {
-                    NavigationLink(value: Route.channel(ref.slug)) {
-                        Text(ref.name).font(.caption.weight(.semibold))
-                    }
-                    Text([vod.categories?.first?.name, Fmt.relative(KDate.parse(vod.startTime))]
-                        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        case .clip(let clip):
-            VStack(alignment: .leading, spacing: 4) {
-                Text(clip.title ?? "Clip")
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(3)
-                HStack(spacing: 8) {
-                    if let channelSlug = clip.channel?.slug {
-                        NavigationLink(value: Route.channel(channelSlug)) {
-                            Text(clip.channel?.username ?? channelSlug).font(.caption.weight(.semibold))
+            pills
+            rewindButton
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var channelLine: some View {
+        if let slug {
+            HStack(spacing: 10) {
+                NavigationLink(value: Route.channel(slug)) {
+                    HStack(spacing: 10) {
+                        Avatar(url: avatarURL, size: 40, live: isLive && model.player != nil && !model.ended)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 4) {
+                                Text(channelName)
+                                    .font(.headline)
+                                    .lineLimit(1)
+                                if model.channel?.isVerified == true {
+                                    Image(systemName: "checkmark.seal.fill")
+                                        .font(.caption)
+                                        .foregroundColor(Theme.accent)
+                                }
+                            }
+                            if let followers = model.channel?.followersCount?.value {
+                                Text(L("%@ followers", Fmt.count(followers)))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
-                    Text([clip.views.map { L("%@ views", Fmt.count($0)) }, Fmt.relative(KDate.parse(clip.createdAt))]
-                        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 8)
+                let followed = follows.isFollowed(slug)
+                Button {
+                    follows.toggle(slug)
+                } label: {
+                    Label(followed ? L("Followed") : L("Follow"), systemImage: followed ? "heart.fill" : "heart")
+                }
+                .buttonStyle(PillButtonStyle(filled: !followed))
+            }
+        }
+    }
+
+    private var pills: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                switch source {
+                case .live:
+                    if let live = model.channel?.livestream {
+                        if model.rewound {
+                            InfoPill(text: L("From the start"), systemImage: "backward.end.fill")
+                        }
+                        if let viewers = live.viewerCount {
+                            InfoPill(text: L("%@ viewers", Fmt.count(viewers)), systemImage: "eye.fill")
+                        }
+                        if let start = live.started, !model.ended {
+                            TimelineView(.periodic(from: Date(), by: 1)) { context in
+                                InfoPill(text: Fmt.uptime(start, now: context.date) ?? "", systemImage: "clock")
+                            }
+                        }
+                        if let category = live.category { categoryPill(category) }
+                        if let language = live.language, !language.isEmpty {
+                            InfoPill(text: language, systemImage: "globe")
+                        }
+                        if live.isMature == true { InfoPill(text: "18+") }
+                    }
+                case .vod(let vod, _):
+                    if let started = vod.started {
+                        InfoPill(text: Fmt.relative(started), systemImage: "calendar")
+                    }
+                    if vod.seconds > 0 {
+                        InfoPill(text: Fmt.clock(Int(vod.seconds)), systemImage: "clock")
+                    }
+                    if let views = vod.video?.views {
+                        InfoPill(text: L("%@ views", Fmt.count(views)), systemImage: "eye.fill")
+                    }
+                    if let category = vod.category { categoryPill(category) }
+                case .clip(let clip):
+                    if let views = clip.views {
+                        InfoPill(text: L("%@ views", Fmt.count(views)), systemImage: "play.fill")
+                    }
+                    if let created = clip.created {
+                        InfoPill(text: Fmt.relative(created), systemImage: "calendar")
+                    }
+                    if let category = clip.category { categoryPill(category) }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func categoryPill(_ category: KCategory) -> some View {
+        NavigationLink(value: Route.category(category)) {
+            InfoPill(text: category.name, systemImage: "gamecontroller.fill")
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// « Revoir depuis le début » / « Retour au direct ».
+    @ViewBuilder
+    private var rewindButton: some View {
+        if isLive, model.player != nil, model.rewound || (model.channel?.isLive == true && !model.ended) {
+            Button {
+                Task {
+                    if model.rewound { await model.backToLive() } else { await model.watchFromStart() }
+                }
+            } label: {
+                Label(
+                    model.rewound ? L("Back to live") : L("Watch from the start"),
+                    systemImage: model.rewound ? "dot.radiowaves.left.and.right" : "backward.end.fill"
+                )
+            }
+            .buttonStyle(PillButtonStyle(filled: model.rewound))
+            .disabled(model.switching)
+        }
+    }
+
+    // MARK: Barre du haut
+
+    private var title: String {
+        switch source {
+        case .live(let slug): return model.channel?.name ?? slug
+        case .vod(_, let ref): return ref.name
+        case .clip(let clip): return clip.channel?.username ?? L("Clip")
         }
     }
 
@@ -382,16 +694,40 @@ struct WatchView: View {
         }
     }
 
+    private var chatIcon: String {
+        guard settings.chatVisible else { return "bubble.left" }
+        return wide ? settings.landscapeChat.symbol : "bubble.left.fill"
+    }
+
+    private var chatButtonLabel: String {
+        if wide && settings.chatVisible { return L("Chat: %@", settings.landscapeChat.title) }
+        return settings.chatVisible ? L("Hide chat") : L("Show chat")
+    }
+
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .navigationBarTrailing) {
-            if isLive {
+            if chatAvailable {
                 Button {
-                    settings.chatVisible.toggle()
+                    // Paysage : à côté → sur la vidéo → masqué ; portrait : affiché ou non.
+                    if wide && settings.chatVisible {
+                        settings.landscapeChat = settings.landscapeChat.next
+                    } else {
+                        settings.chatVisible.toggle()
+                    }
                 } label: {
-                    Image(systemName: settings.chatVisible ? "bubble.left.fill" : "bubble.left")
+                    Image(systemName: chatIcon)
                 }
-                .accessibilityLabel(settings.chatVisible ? L("Hide chat") : L("Show chat"))
+                .accessibilityLabel(chatButtonLabel)
+            }
+            if let clip {
+                let saved = savedClips.contains(clip)
+                Button {
+                    savedClips.toggle(clip)
+                } label: {
+                    Image(systemName: saved ? "bookmark.fill" : "bookmark")
+                }
+                .accessibilityLabel(saved ? L("Remove from saved clips") : L("Save clip"))
             }
             Menu {
                 if isLive, let slug {
@@ -420,213 +756,6 @@ struct WatchView: View {
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
-            }
-        }
-    }
-}
-
-// MARK: - Chat
-
-/// Chat du direct : derniers messages relus toutes les 3 s (historique
-/// public du chat), ajoutés sans doublon, 300 gardés.
-@MainActor
-final class ChatModel: ObservableObject {
-    @Published private(set) var messages: [KChatMessage] = []
-    @Published private(set) var error: String?
-    private var seen = Set<String>()
-    private var task: Task<Void, Never>?
-
-    func start(channelId: Int) {
-        stop()
-        task = Task { [weak self] in
-            while !Task.isCancelled {
-                do {
-                    let list = try await KickAPI.messages(channelId: channelId)
-                    self?.merge(list)
-                    self?.error = nil
-                } catch {
-                    if !Task.isCancelled { self?.error = KickAPI.message(error) }
-                }
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-            }
-        }
-    }
-
-    func stop() {
-        task?.cancel()
-        task = nil
-    }
-
-    private func merge(_ list: [KChatMessage]) {
-        let fresh = list
-            .filter { $0.type == nil || $0.type == "message" || $0.type == "reply" }
-            .filter { seen.insert($0.id).inserted }
-            .sorted { ($0.createdAt ?? "") < ($1.createdAt ?? "") }
-        guard !fresh.isEmpty else { return }
-        messages += fresh
-        if messages.count > 300 { messages.removeFirst(messages.count - 300) }
-        if seen.count > 3000 { seen = Set(messages.map(\.id)) }
-    }
-}
-
-/// Morceau d'un message : un mot, ou une emote « [emote:ID:NOM] ».
-enum ChatToken: Hashable {
-    case text(String)
-    case emote(String, String)
-
-    private static let regex = try? NSRegularExpression(pattern: #"\[emote:(\d+):([^\]]*)\]"#)
-
-    static func parse(_ text: String) -> [ChatToken] {
-        guard let regex else { return words(text) }
-        var out: [ChatToken] = []
-        var last = text.startIndex
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        for match in regex.matches(in: text, range: range) {
-            guard let whole = Range(match.range, in: text),
-                  let id = Range(match.range(at: 1), in: text),
-                  let name = Range(match.range(at: 2), in: text) else { continue }
-            out += words(String(text[last..<whole.lowerBound]))
-            out.append(.emote(String(text[id]), String(text[name])))
-            last = whole.upperBound
-        }
-        out += words(String(text[last...]))
-        return out
-    }
-
-    /// Texte lisible : les emotes deviennent leur nom.
-    static func plain(_ text: String) -> String {
-        parse(text).map { token -> String in
-            switch token {
-            case .text(let word): return word
-            case .emote(_, let name): return name
-            }
-        }.joined(separator: " ")
-    }
-
-    private static func words(_ text: String) -> [ChatToken] {
-        text.split(separator: " ", omittingEmptySubsequences: true).map { .text(String($0)) }
-    }
-}
-
-struct ChatView: View {
-    @ObservedObject var model: ChatModel
-    @ObservedObject private var settings = Settings.shared
-    @State private var atBottom = true
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 6) {
-                    if let error = model.error, model.messages.isEmpty {
-                        Text(error).font(.caption).foregroundStyle(.secondary)
-                    } else if model.messages.isEmpty {
-                        Text(L("Chat refreshes every 3 seconds.")).font(.caption).foregroundStyle(.secondary)
-                    }
-                    ForEach(model.messages) { message in
-                        ChatRow(message: message, timestamps: settings.chatTimestamps, fontSize: settings.chatFontSize)
-                            .id(message.id)
-                    }
-                    Color.clear
-                        .frame(height: 1)
-                        .id("bottom")
-                        .onAppear { atBottom = true }
-                        .onDisappear { atBottom = false }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-            }
-            .onChange(of: model.messages.last?.id) { _ in
-                guard atBottom else { return }
-                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
-            }
-            .overlay(alignment: .bottom) {
-                if !atBottom && !model.messages.isEmpty {
-                    Button {
-                        withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
-                    } label: {
-                        Label(L("Latest messages"), systemImage: "arrow.down")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(Theme.accent, in: Capsule())
-                            .foregroundColor(.black)
-                    }
-                    .padding(.bottom, 8)
-                }
-            }
-        }
-    }
-}
-
-/// Badge de chat de Kick → symbole.
-struct BadgeIcon: View {
-    let type: String
-    var size: Double = 13
-
-    private var style: (symbol: String, color: Color)? {
-        switch type {
-        case "broadcaster": return ("video.fill", Theme.live)
-        case "moderator": return ("shield.fill", Theme.accent)
-        case "vip": return ("crown.fill", .pink)
-        case "og": return ("flame.fill", .orange)
-        case "founder": return ("medal.fill", .yellow)
-        case "verified": return ("checkmark.seal.fill", .cyan)
-        case "staff": return ("wrench.and.screwdriver.fill", .purple)
-        case "subscriber": return ("star.fill", .yellow)
-        case "sub_gifter": return ("gift.fill", .pink)
-        default: return nil
-        }
-    }
-
-    var body: some View {
-        if let style {
-            Image(systemName: style.symbol)
-                .font(.system(size: size))
-                .foregroundColor(style.color)
-        }
-    }
-}
-
-struct ChatRow: View {
-    let message: KChatMessage
-    let timestamps: Bool
-    let fontSize: Double
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if let reply = message.reply {
-                Text("↪ @\(reply.username): \(ChatToken.plain(reply.content))")
-                    .font(.system(size: fontSize - 3))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            FlowLayout(spacing: 4) {
-                if timestamps {
-                    Text(Fmt.time(KDate.parse(message.createdAt)))
-                        .font(.system(size: fontSize - 3).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(message.sender?.identity?.badges ?? [], id: \.self) { badge in
-                    BadgeIcon(type: badge.type ?? "", size: fontSize - 2)
-                }
-                Text(message.sender?.username ?? "?")
-                    .font(.system(size: fontSize, weight: .bold))
-                    .foregroundColor(Color(hex: message.sender?.identity?.color) ?? Theme.accent)
-                ForEach(Array(ChatToken.parse(message.content ?? "").enumerated()), id: \.offset) { _, token in
-                    switch token {
-                    case .text(let word):
-                        Text(word).font(.system(size: fontSize))
-                    case .emote(let id, let name):
-                        AsyncImage(url: URL(string: "https://files.kick.com/emotes/\(id)/fullsize")) { phase in
-                            if let image = phase.image {
-                                image.resizable().scaledToFit()
-                            } else {
-                                Text(name).font(.caption2).foregroundStyle(.secondary)
-                            }
-                        }
-                        .frame(width: fontSize + 11, height: fontSize + 11)
-                    }
-                }
             }
         }
     }

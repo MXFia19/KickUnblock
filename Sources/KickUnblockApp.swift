@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import UserNotifications
 
 @main
 struct KickUnblockApp: App {
@@ -8,13 +9,13 @@ struct KickUnblockApp: App {
     init() {
         // Son des vidéos même en mode silencieux, en arrière-plan et en PiP.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        UNUserNotificationCenter.current().delegate = NotificationRouter.shared
         LiveAlerts.register()
     }
 
     var body: some Scene {
         WindowGroup {
             RootView()
-                .tint(Theme.accent)
                 .preferredColorScheme(.dark)
         }
         .onChange(of: scenePhase) { phase in
@@ -23,54 +24,103 @@ struct KickUnblockApp: App {
     }
 }
 
-enum AppTab: Hashable {
-    case live, browse, search, following, settings
+/// Notification touchée : ouvre le direct annoncé. Affichée aussi quand
+/// l'app est ouverte.
+final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = NotificationRouter()
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if let slug = response.notification.request.content.userInfo["slug"] as? String {
+            DispatchQueue.main.async { AppRouter.shared.openLive(slug) }
+        }
+        completionHandler()
+    }
+}
+
+enum AppTab: String, CaseIterable, Identifiable {
+    case home, browse, following, library, settings
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .home: return L("Home")
+        case .browse: return L("Browse")
+        case .following: return L("Following")
+        case .library: return L("Library")
+        case .settings: return L("Settings")
+        }
+    }
 }
 
 struct RootView: View {
     @ObservedObject private var settings = Settings.shared
     @ObservedObject private var multi = MultiView.shared
-    @State private var tab = AppTab.live
+    @ObservedObject private var router = AppRouter.shared
+    @State private var tab = Settings.shared.startTab
+    @State private var homePath = NavigationPath()
     @State private var showMulti = false
 
     var body: some View {
         TabView(selection: $tab) {
-            HomeView()
-                .tabItem { Label(L("Live"), systemImage: "dot.radiowaves.left.and.right") }
-                .tag(AppTab.live)
-            CategoriesView()
-                .tabItem { Label(L("Browse"), systemImage: "square.grid.2x2") }
+            HomeView(path: $homePath)
+                .tabItem { Label(AppTab.home.title, systemImage: "house.fill") }
+                .tag(AppTab.home)
+            BrowseView()
+                .tabItem { Label(AppTab.browse.title, systemImage: "square.grid.2x2.fill") }
                 .tag(AppTab.browse)
-            SearchView()
-                .tabItem { Label(L("Search"), systemImage: "magnifyingglass") }
-                .tag(AppTab.search)
             FollowsView()
-                .tabItem { Label(L("Following"), systemImage: "heart") }
+                .tabItem { Label(AppTab.following.title, systemImage: "heart.fill") }
                 .tag(AppTab.following)
+            LibraryView()
+                .tabItem { Label(AppTab.library.title, systemImage: "bookmark.fill") }
+                .tag(AppTab.library)
             SettingsView()
-                .tabItem { Label(L("Settings"), systemImage: "gearshape") }
+                .tabItem { Label(AppTab.settings.title, systemImage: "gearshape.fill") }
                 .tag(AppTab.settings)
         }
-        // Langue changée : tous les textes sont refaits (l'onglet reste).
-        .id(settings.language)
+        // Langue, accent ou fond changés : tous les écrans sont refaits (l'onglet reste).
+        .id(settings.lookId)
+        .tint(Theme.accent)
         .overlay(alignment: .bottomTrailing) {
             if !multi.slugs.isEmpty {
                 Button {
                     showMulti = true
                 } label: {
-                    Label("\(L("Multi-view")) · \(multi.slugs.count)", systemImage: "rectangle.grid.2x2.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(Theme.accent, in: Capsule())
-                        .foregroundColor(.black)
+                    HStack(spacing: 7) {
+                        Image(systemName: "rectangle.grid.2x2.fill")
+                        Text("\(L("Multi-view")) · \(multi.slugs.count)")
+                    }
+                    .font(.subheadline.weight(.bold))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
+                    .background(Theme.accent, in: Capsule())
+                    .foregroundColor(Theme.onAccent)
+                    .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
                 }
                 .padding(.trailing, 16)
-                .padding(.bottom, 62)
+                .padding(.bottom, 64)
             }
         }
         .fullScreenCover(isPresented: $showMulti) {
             MultiViewScreen()
+        }
+        .onReceive(router.$pendingLive) { slug in
+            guard let slug else { return }
+            router.pendingLive = nil
+            tab = .home
+            homePath.append(Route.live(slug))
         }
     }
 }
@@ -82,6 +132,10 @@ enum Route: Hashable {
     case vod(KVod, ChannelRef)
     case clip(KClip)
     case category(KCategory)
+    case allLives
+    case search
+    case savedClips
+    case blockList
 }
 
 struct RouteView: View {
@@ -94,6 +148,10 @@ struct RouteView: View {
         case .vod(let vod, let ref): WatchView(source: .vod(vod, ref))
         case .clip(let clip): WatchView(source: .clip(clip))
         case .category(let category): CategoryLivesView(category: category)
+        case .allLives: AllLivesView()
+        case .search: SearchView()
+        case .savedClips: SavedClipsView()
+        case .blockList: BlockListView()
         }
     }
 }
