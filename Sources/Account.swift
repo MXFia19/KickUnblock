@@ -71,6 +71,9 @@ final class Account: ObservableObject {
     /// Message à montrer une fois (session expirée).
     @Published var notice: String?
     private var lastCheck: Date?
+    /// Empreinte (en mémoire) de la session quittée : son cookie est ignoré
+    /// s'il reste un moment dans la vue web.
+    private var revoked: Int?
 
     init() {
         signedIn = SessionToken.current != nil
@@ -87,8 +90,16 @@ final class Account: ObservableObject {
         user = me
         signedIn = true
         notice = nil
-        await Follows.shared.signedIn()
-        kicks = try? await KickAPI.kicksBalance()
+        revoked = nil
+        // La page de connexion se ferme tout de suite ; le reste suit.
+        Task {
+            await Follows.shared.signedIn()
+            self.kicks = try? await KickAPI.kicksBalance()
+        }
+    }
+
+    func isRevoked(_ token: String) -> Bool {
+        revoked == token.hashValue
     }
 
     /// Au lancement : compte, solde de Kicks et chaînes suivies relus.
@@ -125,6 +136,7 @@ final class Account: ObservableObject {
     /// Déconnexion : jeton effacé, cookies de kick.com dans l'app effacés,
     /// chaînes suivies de l'iPhone remises.
     func signOut() {
+        revoked = SessionToken.current?.hashValue
         Keychain.delete()
         SessionToken.set(nil)
         user = nil

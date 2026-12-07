@@ -138,9 +138,13 @@ struct RootView: View {
         Binding(
             get: { follows.error != nil || account.notice != nil },
             set: { shown in
+                // Seul le message montré est effacé ; l'autre s'affiche ensuite.
                 guard !shown else { return }
-                follows.error = nil
-                account.notice = nil
+                if follows.error != nil {
+                    follows.error = nil
+                } else {
+                    account.notice = nil
+                }
             }
         )
     }

@@ -183,7 +183,7 @@ struct PollCard: View {
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(.secondary)
                     Button {
-                        model.hidePoll()
+                        model.dismissPoll()
                     } label: {
                         Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundStyle(.secondary)
                     }

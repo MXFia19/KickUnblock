@@ -202,6 +202,9 @@ final class ChatModel: ObservableObject {
     private var task: Task<Void, Never>?
     private var emoteTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
+    private var pinnedTask: Task<Void, Never>?
+    /// Sondage masqué par l'utilisateur : ses mises à jour ne le remontrent pas.
+    private var dismissedPoll: String?
     private var socket: URLSessionWebSocketTask?
 
     // Relecture d'une VOD
@@ -339,12 +342,13 @@ final class ChatModel: ObservableObject {
             pending.removeAll()
             lines.removeAll()
         case #"App\Events\PinnedMessageCreatedEvent"#:
-            if let event = try? decoder.decode(KPinned.self, from: data) { pinned = event }
+            if let event = try? decoder.decode(KPinned.self, from: data) { setPinned(event) }
         case #"App\Events\PinnedMessageDeletedEvent"#:
-            pinned = nil
+            setPinned(nil)
         case #"App\Events\PollUpdateEvent"#:
             if let event = try? decoder.decode(KPollResponse.self, from: data), let poll = event.poll { show(poll) }
         case #"App\Events\PollDeleteEvent"#:
+            dismissedPoll = nil
             hidePoll()
         case #"App\Events\SubscriptionEvent"#:
             guard settings.subAlerts, let event = try? decoder.decode(PusherSub.self, from: data),
@@ -373,7 +377,7 @@ final class ChatModel: ObservableObject {
     /// Derniers messages (deux pages), affichés tout de suite.
     private func loadHistory(_ channelId: Int) async {
         guard let first = try? await KickAPI.messages(channelId: channelId) else { return }
-        pinned = first.pinned
+        setPinned(first.pinned)
         var all = first.messages
         if lines.isEmpty, let cursor = first.cursor,
            let second = try? await KickAPI.messages(channelId: channelId, cursor: cursor) {
@@ -390,7 +394,7 @@ final class ChatModel: ObservableObject {
             do {
                 let page = try await KickAPI.messages(channelId: channelId)
                 receive(page.messages, onlyNewer: true)
-                if pinned?.message.id != page.pinned?.message.id { pinned = page.pinned }
+                if pinned?.message.id != page.pinned?.message.id { setPinned(page.pinned) }
                 error = nil
             } catch {
                 if !Task.isCancelled { self.error = KickAPI.message(error) }
@@ -446,9 +450,11 @@ final class ChatModel: ObservableObject {
         guard let chatroomId, !content.isEmpty, !sending else { return false }
         sending = true
         defer { sending = false }
+        let parent = replyTo
         do {
-            let message = try await KickAPI.sendMessage(chatroomId: chatroomId, content: String(content.prefix(500)), replyTo: replyTo)
-            replyTo = nil
+            let message = try await KickAPI.sendMessage(chatroomId: chatroomId, content: String(content.prefix(500)), replyTo: parent)
+            // Une autre réponse choisie pendant l'envoi est gardée.
+            if replyTo?.id == parent?.id { replyTo = nil }
             actionError = nil
             if let message { receive([message], onlyNewer: false) }
             return true
@@ -465,6 +471,7 @@ final class ChatModel: ObservableObject {
 
     /// Sondage reçu ; le vote déjà fait est gardé (Pusher ne le connaît pas).
     private func show(_ new: KPoll) {
+        if let dismissedPoll, dismissedPoll == new.title { return }
         var poll = new
         if let old = self.poll, old.title == poll.title, old.hasVoted, !poll.hasVoted {
             poll.hasVoted = true
@@ -472,7 +479,7 @@ final class ChatModel: ObservableObject {
         }
         self.poll = poll
         pollTask?.cancel()
-        let delay = max(0, poll.hides.timeIntervalSinceNow)
+        let delay = min(max(0, poll.hides.timeIntervalSinceNow), 86_400)
         pollTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             if !Task.isCancelled { self?.poll = nil }
@@ -483,6 +490,25 @@ final class ChatModel: ObservableObject {
         pollTask?.cancel()
         pollTask = nil
         poll = nil
+    }
+
+    /// Masqué par l'utilisateur jusqu'au prochain sondage.
+    func dismissPoll() {
+        dismissedPoll = poll?.title
+        hidePoll()
+    }
+
+    /// Message épinglé, retiré tout seul à la fin de sa durée.
+    private func setPinned(_ value: KPinned?) {
+        pinned = value
+        pinnedTask?.cancel()
+        pinnedTask = nil
+        guard let end = value?.finish else { return }
+        let delay = min(max(0, end.timeIntervalSinceNow), 86_400)
+        pinnedTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            if !Task.isCancelled { self?.pinned = nil }
+        }
     }
 
     func vote(_ option: Int) async {
@@ -636,8 +662,9 @@ final class ChatModel: ObservableObject {
         seen = []
         recent = [:]
         error = nil
-        pinned = nil
-        poll = nil
+        setPinned(nil)
+        hidePoll()
+        dismissedPoll = nil
         replyTo = nil
         actionError = nil
         points = nil
@@ -652,6 +679,8 @@ final class ChatModel: ObservableObject {
         emoteTask = nil
         pollTask?.cancel()
         pollTask = nil
+        pinnedTask?.cancel()
+        pinnedTask = nil
         flushTask?.cancel()
         flushTask = nil
         socket?.cancel(with: .goingAway, reason: nil)

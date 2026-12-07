@@ -87,6 +87,8 @@ struct LoginView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var checking = false
     @State private var lastTried: String?
+    /// Cookie arrivé pendant une vérification : vérifié juste après.
+    @State private var waiting: String?
     @State private var error: String?
 
     private static let start = URL(string: "https://kick.com/") ?? URL(fileURLWithPath: "/")
@@ -133,18 +135,36 @@ struct LoginView: View {
     /// Nouveau cookie de session : vérifié une fois. Le cookie d'un visiteur
     /// (pas encore connecté) est refusé par Kick : on attend la connexion.
     private func found(_ cookies: [HTTPCookie]) {
-        guard !checking, let token = KickWebData.sessionToken(in: cookies), token != lastTried else { return }
+        guard let token = KickWebData.sessionToken(in: cookies), token != lastTried else { return }
+        if checking {
+            waiting = token
+            return
+        }
+        check(token)
+    }
+
+    private func check(_ token: String) {
         lastTried = token
         checking = true
         Task { @MainActor in
-            defer { checking = false }
-            do {
-                try await Account.shared.signIn(token: token)
+            var done = false
+            // Session quittée à l'instant : son cookie n'est peut-être pas encore effacé.
+            if !Account.shared.isRevoked(token) {
+                do {
+                    try await Account.shared.signIn(token: token)
+                    done = true
+                } catch KickError.unauthorized {
+                    self.error = nil
+                } catch {
+                    self.error = KickAPI.message(error)
+                }
+            }
+            checking = false
+            if done {
                 dismiss()
-            } catch KickError.unauthorized {
-                self.error = nil
-            } catch {
-                self.error = KickAPI.message(error)
+            } else if let next = waiting, next != lastTried {
+                waiting = nil
+                check(next)
             }
         }
     }
