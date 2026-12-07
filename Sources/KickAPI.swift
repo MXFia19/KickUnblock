@@ -33,7 +33,7 @@ enum KickAPI {
     }()
 
     /// Morceau d'adresse sûr (pseudo d'une chaîne, identifiant).
-    private static func segment(_ text: String, lowercase: Bool = true) -> String {
+    static func segment(_ text: String, lowercase: Bool = true) -> String {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-_.")
         let value = lowercase ? text.lowercased() : text
@@ -62,7 +62,11 @@ enum KickAPI {
 
     static func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], host: String = "https://kick.com") async throws -> T {
         guard var comps = URLComponents(string: host + path) else { throw KickError.http(0) }
-        if !query.isEmpty { comps.queryItems = query }
+        if !query.isEmpty {
+            comps.queryItems = query
+            // URLComponents laisse « + » tel quel ; un serveur le lirait comme une espace.
+            comps.percentEncodedQuery = comps.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
         guard let url = comps.url else { throw KickError.http(0) }
         return try await fetch(url)
     }

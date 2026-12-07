@@ -1,9 +1,9 @@
 # KickUnblock
 
 An iPhone app to watch Kick: lives with real-time chat, multi-view, channel VODs (with
-chat replay) and clips, search, categories, followed channels, a library and go-live
-notifications. English by default, French when the iPhone is in French (or chosen in
-Settings).
+chat replay) and clips, search, categories, events, schedules, followed channels, a
+library and go-live notifications. English by default, French when the iPhone is in
+French (or chosen in Settings).
 
 ## Install
 
@@ -14,12 +14,15 @@ release. Every push to `main` that changes the app publishes a new build there.
 ## Features
 
 - **Home**: featured lives (they scroll by themselves), your followed channels that are
-  live, the VOD to continue, top categories, recently watched channels, then every live
-  (language and 18+ filters).
+  live, the VOD to continue, top categories, recently watched channels, then every live.
+- **Live titles and languages**: titles translated by Kick into the app language (can be
+  turned off), and lives filtered by one or more languages, on Home, All lives and
+  category pages.
 - **Player**: iOS player (fullscreen, Picture in Picture — also when you leave the app —
-  AirPlay, VOD speed, subtitles when Kick provides them), channel strip under the video
-  (follow, viewers, live duration, category, language), title and viewers refreshed every
-  minute, "stream ended" notice, sleep timer, maximum quality, share and open on kick.com.
+  AirPlay, VOD speed, subtitles when Kick provides them, optionally turned on in the app
+  language), channel strip under the video (follow, viewers, live duration, category,
+  language), title and viewers refreshed every minute, "stream ended" notice, sleep
+  timer, maximum quality, share and open on kick.com.
 - **Watch a live from the start**: plays the recording Kick makes during the live (you can
   seek in it) with the chat replayed in sync; "Back to live" at any time, and
   automatically at the end.
@@ -32,10 +35,16 @@ release. Every push to `main` that changes the app publishes a new build there.
   press a message to copy it or hide its author.
 - **Multi-view**: up to 4 lives at once; tap one to hear it.
 - **Channels**: banner, verified badge, live card, VODs (with progress), clips (top all
-  time, month, week, today, or most recent; save them), About (bio, socials, recent
-  categories), follow, multi-view and share.
-- **Browse and search**: categories (with a filter) and their lives, all lives, channel
-  and category search with recent searches.
+  time, month, week, today, or most recent; save them), schedule (streams the channel
+  announces), About (bio, socials, links, top gifters, recent categories), follow,
+  multi-view and share.
+- **Browse and search**: number of live channels and viewers, categories (with a filter)
+  and their lives and clips, top clips of Kick, most followed channels, all lives (sorted
+  by viewers or as recommended by Kick), channel and category search with recent
+  searches.
+- **Events**: live, upcoming and recently ended Kick events, with their live channels.
+- **Top gifted subs**: channels that received the most gifted subs this hour, today,
+  this week or this month.
 - **Following**: kept on the iPhone, live ones first; notifications when a followed
   channel goes live (checked in the background when iOS allows it), and tapping one
   opens the live.
@@ -44,10 +53,12 @@ release. Every push to `main` that changes the app publishes a new build there.
 
 ## How it reads Kick
 
-- Data: kick.com's API (`/stream/livestreams`, `/api/v2/channels/…`, `/api/search`,
-  `/api/v1/subcategories`, chat history) and web.kick.com (VOD and live recordings),
-  with plain requests from the app (URLSession and its User-Agent) — it doesn't pretend
-  to be a browser or the Kick app.
+- Data: kick.com's API (`/api/v2/channels/…`, `/api/v2/clips`, `/api/search`,
+  `/api/v1/subcategories`, chat history) and web.kick.com (lives with translated titles,
+  events, gifted subs leaderboard, channel schedules, VOD and live recordings), with
+  plain requests from the app (URLSession and its User-Agent) — it doesn't pretend to be
+  a browser or the Kick app. If web.kick.com doesn't answer, lives come from kick.com's
+  older `/stream/livestreams` list.
 - Video: the iOS player reads Kick's HLS streams directly (Amazon IVS for lives, the
   recordings listed by web.kick.com for VODs and "from the start", `clips.kick.com` for
   clips).

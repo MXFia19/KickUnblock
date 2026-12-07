@@ -100,6 +100,8 @@ final class Settings: ObservableObject {
     @Published var maxQuality: Int { didSet { store.set(maxQuality, forKey: "maxQuality") } }
     @Published var resumeVods: Bool { didSet { store.set(resumeVods, forKey: "resumeVods") } }
     @Published var autoPiP: Bool { didSet { store.set(autoPiP, forKey: "autoPiP") } }
+    /// Sous-titres automatiques de Kick dans la langue de l'app, quand il y en a.
+    @Published var autoCaptions: Bool { didSet { store.set(autoCaptions, forKey: "autoCaptions") } }
 
     // Chat
     @Published var chatVisible: Bool { didSet { store.set(chatVisible, forKey: "chatVisible") } }
@@ -120,8 +122,10 @@ final class Settings: ObservableObject {
     // Parcourir, notifications
     @Published var hideMature: Bool { didSet { store.set(hideMature, forKey: "hideMature") } }
     @Published var liveAlerts: Bool { didSet { store.set(liveAlerts, forKey: "liveAlerts") } }
-    /// Langue choisie dans l'accueil (nil : toutes).
-    @Published var homeLanguage: String? { didSet { store.set(homeLanguage, forKey: "homeLanguage") } }
+    /// Langues des directs affichés (vide : toutes).
+    @Published var liveLanguages: [String] { didSet { store.set(liveLanguages, forKey: "liveLanguages") } }
+    /// Titres des directs traduits par Kick dans la langue de l'app.
+    @Published var translateTitles: Bool { didSet { store.set(translateTitles, forKey: "translateTitles") } }
 
     init() {
         language = AppLanguage(rawValue: store.string(forKey: "language") ?? "") ?? .system
@@ -131,6 +135,7 @@ final class Settings: ObservableObject {
         maxQuality = store.integer(forKey: "maxQuality")
         resumeVods = store.object(forKey: "resumeVods") as? Bool ?? true
         autoPiP = store.object(forKey: "autoPiP") as? Bool ?? true
+        autoCaptions = store.bool(forKey: "autoCaptions")
         chatVisible = store.object(forKey: "chatVisible") as? Bool ?? true
         chatTimestamps = store.bool(forKey: "chatTimestamps")
         chatFontSize = store.object(forKey: "chatFontSize") as? Double ?? 15
@@ -145,7 +150,9 @@ final class Settings: ObservableObject {
         blockedWords = store.stringArray(forKey: "blockedWords") ?? []
         hideMature = store.bool(forKey: "hideMature")
         liveAlerts = store.bool(forKey: "liveAlerts")
-        homeLanguage = store.string(forKey: "homeLanguage")
+        // Ancien réglage : une seule langue choisie dans l'accueil.
+        liveLanguages = store.stringArray(forKey: "liveLanguages") ?? store.string(forKey: "homeLanguage").map { [$0] } ?? []
+        translateTitles = store.object(forKey: "translateTitles") as? Bool ?? true
     }
 
     var isFrench: Bool {
@@ -160,6 +167,14 @@ final class Settings: ObservableObject {
 
     /// Identité de l'apparence : l'interface est refaite quand elle change.
     var lookId: String { "\(language.rawValue)-\(accent.rawValue)-\(background.rawValue)" }
+
+    func toggleLiveLanguage(_ code: String) {
+        if let index = liveLanguages.firstIndex(of: code) {
+            liveLanguages.remove(at: index)
+        } else {
+            liveLanguages.append(code)
+        }
+    }
 
     func block(user: String) {
         let u = user.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().replacingOccurrences(of: "@", with: "")

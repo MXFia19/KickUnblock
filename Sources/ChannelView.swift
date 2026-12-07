@@ -38,16 +38,24 @@ enum ClipSort: Int, CaseIterable, Identifiable {
 
 /// Onglets d'une chaîne.
 enum ChannelTab: Int, CaseIterable, Identifiable {
-    case vods, clips, about
+    case vods, clips, schedule, about
     var id: Int { rawValue }
 
     var title: String {
         switch self {
         case .vods: return L("VODs")
         case .clips: return L("Clips")
+        case .schedule: return L("Schedule")
         case .about: return L("About")
         }
     }
+}
+
+/// Jour du planning d'une chaîne.
+struct ScheduleDay: Identifiable {
+    let day: Date
+    var events: [KScheduleEvent]
+    var id: Date { day }
 }
 
 @MainActor
@@ -59,6 +67,11 @@ final class ChannelModel: ObservableObject {
     @Published private(set) var loadingVods = false
     @Published private(set) var loadingClips = false
     @Published var clipSort = ClipSort.allTime
+    /// Directs annoncés, liens et meilleurs donateurs (onglets Planning et À propos).
+    @Published private(set) var schedule: [KScheduleEvent] = []
+    @Published private(set) var links: [KChannelLink] = []
+    @Published private(set) var gifters: KGifters?
+    @Published private(set) var extrasLoaded = false
     private var clipsCursor: String?
     let slug: String
 
@@ -78,6 +91,19 @@ final class ChannelModel: ObservableObject {
         vods = (try? await KickAPI.vods(slug)) ?? []
         loadingVods = false
         await reloadClips()
+        if let id = channel?.id { await loadExtras(channelId: id) }
+    }
+
+    /// Planning, liens et donateurs, demandés ensemble.
+    private func loadExtras(channelId: Int) async {
+        let slug = self.slug
+        async let schedule = try? KickAPI.schedule(channelId: channelId)
+        async let links = try? KickAPI.channelLinks(slug)
+        async let gifters = try? KickAPI.gifters(channelId: channelId)
+        self.schedule = await schedule ?? []
+        self.links = await links ?? []
+        self.gifters = await gifters
+        extrasLoaded = true
     }
 
     func reloadClips() async {
@@ -134,14 +160,17 @@ struct ChannelView: View {
                         if channel.isLive, let live = channel.livestream {
                             liveCard(channel, live)
                         }
-                        HStack(spacing: 8) {
-                            ForEach(ChannelTab.allCases) { item in
-                                Chip(title: item.title, selected: tab == item) { tab = item }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(ChannelTab.allCases) { item in
+                                    Chip(title: item.title, selected: tab == item) { tab = item }
+                                }
                             }
                         }
                         switch tab {
                         case .vods: vodsList(channel)
                         case .clips: clipsList
+                        case .schedule: scheduleList
                         case .about: about(channel)
                         }
                     }
@@ -316,25 +345,7 @@ struct ChannelView: View {
 
     @ViewBuilder
     private var clipsList: some View {
-        Menu {
-            Picker(L("Sort"), selection: $model.clipSort) {
-                ForEach(ClipSort.allCases) { sort in
-                    Text(sort.title).tag(sort)
-                }
-            }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.up.arrow.down")
-                Text(model.clipSort.title)
-                Image(systemName: "chevron.down").font(.caption2.weight(.bold))
-            }
-            .font(.subheadline.weight(.semibold))
-            .foregroundColor(.primary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(Theme.card, in: Capsule())
-            .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
-        }
+        ClipSortMenu(selection: $model.clipSort)
         if model.clips.isEmpty && !model.loadingClips {
             EmptyState(systemImage: "scissors", title: L("No clips."))
         }
@@ -344,14 +355,7 @@ struct ChannelView: View {
                     ClipCard(clip: clip)
                 }
                 .buttonStyle(.plain)
-                .contextMenu {
-                    let saved = savedClips.contains(clip)
-                    Button {
-                        savedClips.toggle(clip)
-                    } label: {
-                        Label(saved ? L("Remove from saved clips") : L("Save clip"), systemImage: saved ? "bookmark.slash" : "bookmark")
-                    }
-                }
+                .contextMenu { clipMenu(clip) }
                 .onAppear {
                     if clip.id == model.clips.last?.id { Task { await model.moreClips() } }
                 }
@@ -359,6 +363,45 @@ struct ChannelView: View {
         }
         if model.loadingClips {
             ProgressView().frame(maxWidth: .infinity).padding()
+        }
+    }
+
+    // MARK: Planning
+
+    /// Directs annoncés, regroupés par jour.
+    private var scheduleDays: [ScheduleDay] {
+        let calendar = Calendar.current
+        var days: [ScheduleDay] = []
+        for event in model.schedule.prefix(40) {
+            guard let start = event.start else { continue }
+            let day = calendar.startOfDay(for: start)
+            if let last = days.last, last.day == day {
+                days[days.count - 1].events.append(event)
+            } else {
+                days.append(ScheduleDay(day: day, events: [event]))
+            }
+        }
+        return days
+    }
+
+    @ViewBuilder
+    private var scheduleList: some View {
+        if !model.extrasLoaded {
+            ProgressView().frame(maxWidth: .infinity).padding()
+        } else if model.schedule.isEmpty {
+            EmptyState(
+                systemImage: "calendar",
+                title: L("No scheduled streams."),
+                message: L("Streams the channel announces on Kick show up here.")
+            )
+        }
+        ForEach(scheduleDays) { day in
+            VStack(alignment: .leading, spacing: 10) {
+                Text(Fmt.day(day.day)).font(Theme.section)
+                ForEach(day.events, id: \.occurrence) { event in
+                    ScheduleRow(event: event)
+                }
+            }
         }
     }
 
@@ -411,6 +454,25 @@ struct ChannelView: View {
             }
             .card(padding: 12)
         }
+        let links = model.links.filter { $0.url != nil }
+        if !links.isEmpty {
+            SectionHeader(L("Links"), systemImage: "link")
+            VStack(spacing: 0) {
+                ForEach(links) { item in
+                    if let url = item.url {
+                        Link(destination: url) {
+                            LinkRow(item: item)
+                        }
+                        if item.id != links.last?.id { Divider().opacity(0.4) }
+                    }
+                }
+            }
+            .card(padding: 12)
+        }
+        if let gifters = model.gifters, !gifters.isEmpty {
+            SectionHeader(L("Top gifters"), systemImage: "gift.fill")
+            GiftersCard(gifters: gifters)
+        }
         let recent = channel.recentCategories?.items ?? []
         if !recent.isEmpty {
             SectionHeader(L("Recent categories"), systemImage: "gamecontroller.fill")
@@ -425,5 +487,124 @@ struct ChannelView: View {
                 }
             }
         }
+    }
+}
+
+/// Direct annoncé dans le planning : heures, titre, catégorie.
+struct ScheduleRow: View {
+    let event: KScheduleEvent
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Fmt.time(event.start))
+                    .font(.subheadline.weight(.bold).monospacedDigit())
+                if let end = event.end {
+                    Text(Fmt.time(end))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 64, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(event.title ?? L("Stream"))
+                    .font(Theme.cardTitle)
+                    .lineLimit(2)
+                Text(Fmt.joined([event.category?.name, event.repeats]))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if let url = KImage.firstURL(event.category?.thumbnail) {
+                Thumb(url: url, radius: 6)
+                    .frame(width: 36, height: 48)
+            }
+        }
+        .card(padding: 12)
+    }
+}
+
+/// Lien de la page « À propos » : image, titre, description.
+struct LinkRow: View {
+    let item: KChannelLink
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let image = item.image?.best {
+                Thumb(url: image, radius: 8)
+                    .frame(width: 40, height: 40)
+            } else {
+                Image(systemName: "link")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(Theme.accent)
+                    .frame(width: 40, height: 40)
+                    .background(Theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.label)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                if let text = item.description?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                    Text(text)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(2)
+                }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "arrow.up.right")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 8)
+    }
+}
+
+/// Personnes qui ont offert le plus de subs à la chaîne.
+struct GiftersCard: View {
+    let gifters: KGifters
+    @State private var period = 0
+
+    private var list: [KGifter] {
+        switch period {
+        case 1: return gifters.giftsMonth
+        case 2: return gifters.giftsWeek
+        default: return gifters.gifts
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Picker(L("Period"), selection: $period) {
+                Text(L("All time")).tag(0)
+                Text(L("This month")).tag(1)
+                Text(L("This week")).tag(2)
+            }
+            .pickerStyle(.segmented)
+            if list.isEmpty {
+                Text(L("No gifted subs for this period."))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(Array(list.prefix(10).enumerated()), id: \.offset) { index, gifter in
+                HStack(spacing: 12) {
+                    Text("\(index + 1)")
+                        .font(.subheadline.weight(.heavy).monospacedDigit())
+                        .foregroundColor(index < 3 ? Theme.accent : .secondary)
+                        .frame(width: 24)
+                    Text(gifter.username ?? "?")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer()
+                    Text(L("%@ subs", Fmt.count(gifter.quantity)))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .card()
     }
 }

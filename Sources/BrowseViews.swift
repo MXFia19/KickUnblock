@@ -7,35 +7,76 @@ final class LivesModel: ObservableObject {
     @Published private(set) var lives: [KLive] = []
     @Published private(set) var error: String?
     @Published private(set) var loading = false
-    private var page = 1
+    let category: KCategory?
+    /// Langues demandées à Kick (vide : toutes).
+    private(set) var languages: [String]
+    private(set) var sort = LiveSort.mostViewers
+    private var after: String?
     private var more = true
-    let category: String?
+    /// web.kick.com n'a pas répondu : ancienne liste de kick.com.
+    private var legacy = false
+    /// Change à chaque rechargement : une réponse arrivée trop tard est ignorée.
+    private var generation = 0
 
-    init(category: String?) {
+    init(category: KCategory?, languages: [String] = Settings.shared.liveLanguages) {
         self.category = category
+        self.languages = languages
     }
 
     func reload() async {
-        page = 1
+        generation += 1
+        after = nil
         more = true
+        legacy = false
+        loading = false
+        error = nil
         lives = []
         await loadMore()
     }
 
+    /// Nouvelles langues ou nouveau tri, puis la liste est rechargée.
+    func update(languages: [String]? = nil, sort: LiveSort? = nil) async {
+        if let languages { self.languages = languages }
+        if let sort { self.sort = sort }
+        await reload()
+    }
+
     func loadMore() async {
         guard !loading, more else { return }
+        let gen = generation
         loading = true
-        defer { loading = false }
+        defer { if gen == generation { loading = false } }
         do {
-            let result = try await KickAPI.lives(page: page, category: category)
+            let page = try await fetch(after: after, legacy: legacy)
+            guard gen == generation else { return }
             let known = Set(lives.map(\.id))
-            lives += result.data.filter { !known.contains($0.id) }
-            more = result.nextPageUrl != nil && !result.data.isEmpty
-            page += 1
+            lives += page.lives.filter { !known.contains($0.id) }
+            after = page.next
+            more = page.next != nil
+            legacy = page.legacy
             error = nil
         } catch {
+            guard gen == generation else { return }
             self.error = KickAPI.message(error)
         }
+    }
+
+    /// Une page : web.kick.com (titres traduits, langues filtrées par Kick) ;
+    /// s'il ne répond pas dès la première page, l'ancienne liste de kick.com.
+    private func fetch(after: String?, legacy: Bool) async throws -> (lives: [KLive], next: String?, legacy: Bool) {
+        if !legacy {
+            do {
+                let page = try await KickAPI.lives(languages: languages, categoryId: category?.id, sort: sort, after: after)
+                return (page.lives, page.lives.isEmpty ? nil : page.next, false)
+            } catch {
+                if after != nil || Task.isCancelled { throw error }
+            }
+        }
+        let number = Int(after ?? "") ?? 1
+        let page = try await KickAPI.lives(page: number, category: category?.slug)
+        let found = languages.isEmpty ? page.data : page.data.filter { languages.contains($0.language ?? "") }
+        let more = page.nextPageUrl != nil && !page.data.isEmpty
+        return (found, more ? String(number + 1) : nil, true)
     }
 }
 
@@ -52,7 +93,7 @@ struct LivesGrid: View {
                     LiveCard(live: live)
                 }
                 .onAppear {
-                    if live.id == model.lives.last?.id { Task { await model.loadMore() } }
+                    if live.id == lives.last?.id { Task { await model.loadMore() } }
                 }
             }
         }
@@ -71,14 +112,74 @@ struct LivesGrid: View {
     }
 }
 
-/// Tous les directs, les plus regardés d'abord.
+/// Langues des directs : toutes, les plus courantes, et les autres dans un menu.
+struct LanguageFilterBar: View {
+    @ObservedObject private var settings = Settings.shared
+
+    /// Langues choisies hors des plus courantes, puis les plus courantes.
+    private var chips: [String] {
+        let popular = LiveLanguages.popular
+        return settings.liveLanguages.filter { !popular.contains($0) } + popular
+    }
+
+    private var others: [String] {
+        let shown = Set(chips)
+        return LiveLanguages.all
+            .filter { !shown.contains($0) }
+            .sorted { LiveLanguages.name($0).localizedCaseInsensitiveCompare(LiveLanguages.name($1)) == .orderedAscending }
+    }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Chip(title: L("All languages"), selected: settings.liveLanguages.isEmpty) {
+                    settings.liveLanguages = []
+                }
+                ForEach(chips, id: \.self) { code in
+                    Chip(title: LiveLanguages.name(code), selected: settings.liveLanguages.contains(code)) {
+                        settings.toggleLiveLanguage(code)
+                    }
+                }
+                Menu {
+                    ForEach(others, id: \.self) { code in
+                        Button(LiveLanguages.name(code)) { settings.toggleLiveLanguage(code) }
+                    }
+                } label: {
+                    MenuPill(title: L("Other"), systemImage: "globe")
+                }
+            }
+        }
+    }
+}
+
+/// Tri des directs.
+struct LiveSortMenu: View {
+    @Binding var selection: LiveSort
+
+    var body: some View {
+        Menu {
+            Picker(L("Sort"), selection: $selection) {
+                ForEach(LiveSort.allCases) { sort in
+                    Text(sort.title).tag(sort)
+                }
+            }
+        } label: {
+            MenuPill(title: selection.title, systemImage: "arrow.up.arrow.down")
+        }
+    }
+}
+
+/// Tous les directs, triés et filtrés par langue.
 struct AllLivesView: View {
     @StateObject private var model = LivesModel(category: nil)
     @ObservedObject private var settings = Settings.shared
+    @State private var sort = LiveSort.mostViewers
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                LiveSortMenu(selection: $sort)
+                LanguageFilterBar()
                 LivesGrid(lives: model.lives.filter { !(settings.hideMature && $0.isMature == true) }, model: model)
             }
             .padding(.horizontal, 16)
@@ -92,52 +193,107 @@ struct AllLivesView: View {
         .task {
             if model.lives.isEmpty { await model.reload() }
         }
+        .onChange(of: sort) { value in
+            Task { await model.update(sort: value) }
+        }
+        .onChange(of: settings.liveLanguages) { value in
+            Task { await model.update(languages: value) }
+        }
     }
 }
 
-/// Directs d'une catégorie.
+/// Onglets d'une catégorie.
+enum CategoryTab: Int, CaseIterable, Identifiable {
+    case lives, clips
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .lives: return L("Live channels")
+        case .clips: return L("Clips")
+        }
+    }
+}
+
+/// Directs et clips d'une catégorie.
 struct CategoryLivesView: View {
     let category: KCategory
     @StateObject private var model: LivesModel
+    @StateObject private var clips: ClipsModel
     @ObservedObject private var settings = Settings.shared
+    @State private var tab = CategoryTab.lives
+    @State private var sort = LiveSort.mostViewers
+    @State private var details: KCategory?
 
     init(category: KCategory) {
         self.category = category
-        _model = StateObject(wrappedValue: LivesModel(category: category.slug))
+        _model = StateObject(wrappedValue: LivesModel(category: category))
+        _clips = StateObject(wrappedValue: ClipsModel(source: .category(category.slug)))
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
-                LivesGrid(lives: model.lives.filter { !(settings.hideMature && $0.isMature == true) }, model: model)
+                HStack(spacing: 8) {
+                    ForEach(CategoryTab.allCases) { item in
+                        Chip(title: item.title, selected: tab == item) { tab = item }
+                    }
+                }
+                switch tab {
+                case .lives:
+                    LiveSortMenu(selection: $sort)
+                    LanguageFilterBar()
+                    LivesGrid(lives: model.lives.filter { !(settings.hideMature && $0.isMature == true) }, model: model)
+                case .clips:
+                    ClipsGrid(model: clips)
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 90)
         }
-        .refreshable { await model.reload() }
+        .refreshable {
+            switch tab {
+            case .lives: await model.reload()
+            case .clips: await clips.reload()
+            }
+        }
         .pageBackground()
         .navigationTitle(category.name)
         .navigationBarTitleDisplayMode(.inline)
         .task {
             if model.lives.isEmpty { await model.reload() }
+            if details == nil { details = try? await KickAPI.category(category.slug) }
+        }
+        .onChange(of: sort) { value in
+            Task { await model.update(sort: value) }
+        }
+        .onChange(of: settings.liveLanguages) { value in
+            Task { await model.update(languages: value) }
         }
     }
 
     private var header: some View {
         HStack(alignment: .top, spacing: 14) {
-            Thumb(url: category.banner?.best, radius: 12)
+            Thumb(url: category.banner?.best ?? details?.banner?.best, radius: 12)
                 .aspectRatio(3 / 4, contentMode: .fit)
                 .frame(width: 96)
             VStack(alignment: .leading, spacing: 8) {
                 Text(category.name)
                     .font(Theme.display(24))
                     .lineLimit(2)
-                if let viewers = category.viewers {
+                let viewers = details?.viewers ?? category.viewers
+                let followers = details?.followersCount
+                if viewers != nil || followers != nil {
                     HStack(spacing: 5) {
-                        Circle().fill(Theme.live).frame(width: 7, height: 7)
-                        Text(L("%@ watching", Fmt.count(viewers)))
+                        if viewers != nil {
+                            Circle().fill(Theme.live).frame(width: 7, height: 7)
+                        }
+                        Text(Fmt.joined([
+                            viewers.map { L("%@ watching", Fmt.count($0)) },
+                            followers.map { L("%@ followers", Fmt.count($0)) },
+                        ]))
                     }
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
@@ -149,6 +305,12 @@ struct CategoryLivesView: View {
                             InfoPill(text: tag)
                         }
                     }
+                }
+                if let text = details?.description?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                    Text(text)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(4)
                 }
             }
             Spacer(minLength: 0)
@@ -218,9 +380,55 @@ struct SearchField: View {
     }
 }
 
+/// Onglets de Parcourir.
+enum BrowseTab: Int, CaseIterable, Identifiable {
+    case categories, clips, channels
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .categories: return L("Categories")
+        case .clips: return L("Clips")
+        case .channels: return L("Channels")
+        }
+    }
+}
+
+/// Ligne d'un raccourci de Parcourir (tous les directs, événements…).
+struct DiscoverRow: View {
+    let title: String
+    let subtitle: String
+    let systemImage: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: systemImage)
+                .font(.system(size: 17, weight: .bold))
+                .foregroundColor(Theme.accent)
+                .frame(width: 38, height: 38)
+                .background(Theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline)
+                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
+    }
+}
+
 struct BrowseView: View {
     @StateObject private var model = CategoriesModel()
+    @StateObject private var clips = ClipsModel(source: .all, sort: .today)
+    @State private var tab = BrowseTab.categories
     @State private var filter = ""
+    @State private var totals: KLiveTotals?
+    @State private var topChannels: [KTopChannel] = []
+    @State private var topError: String?
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
 
     private var shown: [KCategory] {
@@ -228,61 +436,45 @@ struct BrowseView: View {
         return text.isEmpty ? model.categories : model.categories.filter { $0.name.localizedCaseInsensitiveContains(text) }
     }
 
+    private var subtitle: String? {
+        guard let totals, let streamers = totals.totalStreamers, let viewers = totals.totalViewers else { return nil }
+        return L("%@ channels live · %@ viewers", Fmt.count(streamers), Fmt.count(viewers))
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    ScreenHeader(title: L("Browse")) {
+                    ScreenHeader(title: L("Browse"), subtitle: subtitle) {
                         NavigationLink(value: Route.search) {
                             CircleIcon(systemImage: "magnifyingglass")
                         }
                         .accessibilityLabel(L("Search"))
                     }
-                    NavigationLink(value: Route.allLives) {
-                        HStack(spacing: 12) {
-                            Image(systemName: "dot.radiowaves.left.and.right")
-                                .font(.system(size: 18, weight: .bold))
-                                .foregroundColor(Theme.accent)
-                                .frame(width: 38, height: 38)
-                                .background(Theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(L("All live channels")).font(.headline)
-                                Text(L("The most watched lives right now")).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(.secondary)
-                        }
-                        .card(padding: 12)
-                    }
-                    .buttonStyle(.plain)
-                    SearchField(text: $filter, prompt: L("Filter categories"))
-                    if let error = model.error, model.categories.isEmpty {
-                        ErrorView(message: error) { Task { await model.reload() } }
-                    }
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
-                        ForEach(shown) { category in
-                            NavigationLink(value: Route.category(category)) {
-                                CategoryPoster(category: category)
-                            }
-                            .buttonStyle(.plain)
-                            .onAppear {
-                                if category.id == model.categories.last?.id { Task { await model.loadMore() } }
-                            }
+                    shortcuts
+                    HStack(spacing: 8) {
+                        ForEach(BrowseTab.allCases) { item in
+                            Chip(title: item.title, selected: tab == item) { tab = item }
                         }
                     }
-                    if model.loading {
-                        ProgressView().frame(maxWidth: .infinity).padding()
-                    } else if !filter.isEmpty && shown.isEmpty {
-                        EmptyState(systemImage: "square.grid.2x2", title: L("No results."))
+                    switch tab {
+                    case .categories: categoriesTab
+                    case .clips: ClipsGrid(model: clips)
+                    case .channels: channelsTab
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 90)
             }
             .scrollDismissesKeyboard(.immediately)
-            .refreshable { await model.reload() }
+            .refreshable {
+                totals = try? await KickAPI.liveTotals()
+                switch tab {
+                case .categories: await model.reload()
+                case .clips: await clips.reload()
+                case .channels: await loadTopChannels()
+                }
+            }
             .pageBackground()
             .toolbar(.hidden, for: .navigationBar)
             .kickRoutes()
@@ -290,6 +482,109 @@ struct BrowseView: View {
         .themedTabBar()
         .task {
             if model.categories.isEmpty { await model.reload() }
+            if totals == nil { totals = try? await KickAPI.liveTotals() }
+        }
+        .onChange(of: tab) { value in
+            if value == .channels && topChannels.isEmpty {
+                Task { await loadTopChannels() }
+            }
+        }
+    }
+
+    private var shortcuts: some View {
+        VStack(spacing: 0) {
+            NavigationLink(value: Route.allLives) {
+                DiscoverRow(
+                    title: L("All live channels"),
+                    subtitle: L("The most watched lives right now"),
+                    systemImage: "dot.radiowaves.left.and.right"
+                )
+            }
+            .buttonStyle(.plain)
+            Divider().opacity(0.4)
+            NavigationLink(value: Route.events) {
+                DiscoverRow(
+                    title: L("Events"),
+                    subtitle: L("Tournaments and shows across several channels"),
+                    systemImage: "trophy.fill"
+                )
+            }
+            .buttonStyle(.plain)
+            Divider().opacity(0.4)
+            NavigationLink(value: Route.leaderboard) {
+                DiscoverRow(
+                    title: L("Top gifted subs"),
+                    subtitle: L("Channels that received the most gifted subs"),
+                    systemImage: "gift.fill"
+                )
+            }
+            .buttonStyle(.plain)
+        }
+        .card(padding: 10)
+    }
+
+    @ViewBuilder
+    private var categoriesTab: some View {
+        SearchField(text: $filter, prompt: L("Filter categories"))
+        if let error = model.error, model.categories.isEmpty {
+            ErrorView(message: error) { Task { await model.reload() } }
+        }
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+            ForEach(shown) { category in
+                NavigationLink(value: Route.category(category)) {
+                    CategoryPoster(category: category)
+                }
+                .buttonStyle(.plain)
+                .onAppear {
+                    if category.id == model.categories.last?.id { Task { await model.loadMore() } }
+                }
+            }
+        }
+        if model.loading {
+            ProgressView().frame(maxWidth: .infinity).padding()
+        } else if !filter.isEmpty && shown.isEmpty {
+            EmptyState(systemImage: "square.grid.2x2", title: L("No results."))
+        }
+    }
+
+    /// Chaînes les plus suivies de Kick.
+    @ViewBuilder
+    private var channelsTab: some View {
+        if let topError, topChannels.isEmpty {
+            ErrorView(message: topError) { Task { await loadTopChannels() } }
+        } else if topChannels.isEmpty {
+            ProgressView().frame(maxWidth: .infinity).padding()
+        }
+        VStack(spacing: 0) {
+            ForEach(Array(topChannels.enumerated()), id: \.element.id) { index, channel in
+                NavigationLink(value: Route.channel(channel.slug)) {
+                    HStack(spacing: 10) {
+                        Text("\(index + 1)")
+                            .font(.subheadline.weight(.heavy).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 26)
+                        ChannelRow(
+                            name: channel.name,
+                            avatar: channel.avatar,
+                            verified: channel.isVerified == true,
+                            subtitle: channel.followersCount.map { L("%@ followers", Fmt.count($0)) },
+                            live: channel.isLive == true
+                        )
+                    }
+                }
+                .buttonStyle(.plain)
+                .contextMenu { channelMenu(channel.slug) }
+                Divider().opacity(0.4)
+            }
+        }
+    }
+
+    private func loadTopChannels() async {
+        do {
+            topChannels = try await KickAPI.topChannels()
+            topError = nil
+        } catch {
+            topError = KickAPI.message(error)
         }
     }
 }

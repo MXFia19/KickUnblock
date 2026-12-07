@@ -136,6 +136,9 @@ enum Route: Hashable {
     case search
     case savedClips
     case blockList
+    case events
+    case event(KEvent)
+    case leaderboard
 }
 
 struct RouteView: View {
@@ -152,6 +155,9 @@ struct RouteView: View {
         case .search: SearchView()
         case .savedClips: SavedClipsView()
         case .blockList: BlockListView()
+        case .events: EventsView()
+        case .event(let event): EventView(event: event)
+        case .leaderboard: LeaderboardView()
         }
     }
 }

@@ -45,6 +45,29 @@ enum Fmt {
         return f.string(from: date)
     }
 
+    /// Date et heure (« 9 déc. 2026 à 18:00 »).
+    static func dateTime(_ date: Date?) -> String {
+        guard let date else { return "" }
+        let f = DateFormatter()
+        f.locale = Settings.shared.locale
+        f.dateStyle = .medium
+        f.timeStyle = .short
+        return f.string(from: date)
+    }
+
+    /// Jour d'un planning : « Aujourd'hui », « Demain » ou « Lundi 14 décembre ».
+    static func day(_ date: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return L("Today") }
+        if calendar.isDateInTomorrow(date) { return L("Tomorrow") }
+        let f = DateFormatter()
+        f.locale = Settings.shared.locale
+        f.setLocalizedDateFormatFromTemplate("EEEEdMMMM")
+        let text = f.string(from: date)
+        guard let first = text.first else { return text }
+        return String(first).uppercased() + text.dropFirst()
+    }
+
     /// Éléments non vides, séparés par « · ».
     static func joined(_ parts: [String?]) -> String {
         parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")

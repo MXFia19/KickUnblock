@@ -30,16 +30,10 @@ struct HomeView: View {
     /// Les 5 directs les plus regardés, en grand.
     private var featured: [KLive] { Array(allowed.prefix(5)) }
 
-    /// Le reste, filtré par langue.
+    /// Le reste (les langues sont filtrées par Kick).
     private var rest: [KLive] {
         let featuredIds = Set(featured.map(\.id))
-        return allowed.filter { live in
-            !featuredIds.contains(live.id) && (settings.homeLanguage == nil || live.language == settings.homeLanguage)
-        }
-    }
-
-    private var languages: [String] {
-        Array(Set(model.lives.compactMap(\.language))).sorted()
+        return allowed.filter { !featuredIds.contains($0.id) }
     }
 
     private var liveFollows: [KChannel] {
@@ -62,7 +56,7 @@ struct HomeView: View {
                     if !history.channels.isEmpty { recentRow }
                     VStack(alignment: .leading, spacing: 14) {
                         SectionHeader(L("Live now"), systemImage: "dot.radiowaves.left.and.right", destination: .allLives)
-                        if languages.count > 1 { languageChips }
+                        LanguageFilterBar()
                         LivesGrid(lives: rest, model: model)
                     }
                 }
@@ -83,6 +77,9 @@ struct HomeView: View {
             if model.lives.isEmpty { await model.reload() }
             if top.categories.isEmpty { await top.load() }
             if followsModel.channels.isEmpty && !follows.slugs.isEmpty { await followsModel.load(follows.slugs) }
+        }
+        .onChange(of: settings.liveLanguages) { value in
+            Task { await model.update(languages: value) }
         }
     }
 
@@ -165,16 +162,6 @@ struct HomeView: View {
         }
     }
 
-    private var languageChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                Chip(title: L("All"), selected: settings.homeLanguage == nil) { settings.homeLanguage = nil }
-                ForEach(languages, id: \.self) { name in
-                    Chip(title: name, selected: settings.homeLanguage == name) { settings.homeLanguage = name }
-                }
-            }
-        }
-    }
 }
 
 /// Directs à la une : cartes qui défilent seules toutes les 6 s.

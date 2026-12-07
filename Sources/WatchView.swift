@@ -165,6 +165,22 @@ final class WatchModel: ObservableObject {
             Task { @MainActor [weak self] in self?.tick(seconds) }
         }
         p.play()
+        applyCaptions()
+    }
+
+    /// Sous-titres automatiques de Kick dans la langue de l'app (réglage),
+    /// quand le flux en a.
+    private func applyCaptions() {
+        guard Settings.shared.autoCaptions, let item = player?.currentItem else { return }
+        let code = KickAPI.displayLanguage
+        Task { [weak item] in
+            guard let item, let group = try? await item.asset.loadMediaSelectionGroup(for: .legible) else { return }
+            let match = group.options.first { option in
+                let tag = (option.extendedLanguageTag ?? option.locale?.identifier ?? "").lowercased()
+                return tag == code || tag.hasPrefix(code + "-") || tag.hasPrefix(code + "_")
+            }
+            if let match { item.select(match, in: group) }
+        }
     }
 
     /// Chaque seconde : chat de la VOD, et avancement gardé toutes les 10 s.
@@ -207,6 +223,7 @@ final class WatchModel: ObservableObject {
             player.replaceCurrentItem(with: makeItem(url))
             rewound = true
             player.play()
+            applyCaptions()
         } catch {
             show(L("This live can't be watched from the start yet."))
         }
@@ -227,6 +244,7 @@ final class WatchModel: ObservableObject {
         player.replaceCurrentItem(with: makeItem(url))
         rewound = false
         player.play()
+        applyCaptions()
     }
 
     /// Fin de la vidéo : revu depuis le début, on rejoint le direct.

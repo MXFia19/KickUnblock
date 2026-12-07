@@ -190,6 +190,26 @@ struct Chip: View {
     }
 }
 
+/// Bouton d'un menu, en pastille (tris, autres langues).
+struct MenuPill: View {
+    let title: String
+    var systemImage: String?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let systemImage { Image(systemName: systemImage) }
+            Text(title)
+            Image(systemName: "chevron.down").font(.caption2.weight(.bold))
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundColor(.primary)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Theme.card, in: Capsule())
+        .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
+    }
+}
+
 /// Petite étiquette d'information (catégorie, langue, spectateurs).
 struct InfoPill: View {
     let text: String

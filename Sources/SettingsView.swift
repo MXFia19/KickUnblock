@@ -67,10 +67,17 @@ struct SettingsView: View {
                 appearance
                 playback
                 chat
-                Section(L("Browse")) {
+                Section {
                     Toggle(isOn: $settings.hideMature) {
                         SettingLabel(title: L("Hide 18+ streams"), symbol: "eye.slash.fill", color: .red)
                     }
+                    Toggle(isOn: $settings.translateTitles) {
+                        SettingLabel(title: L("Translate stream titles"), symbol: "character.bubble.fill", color: .blue)
+                    }
+                } header: {
+                    Text(L("Browse"))
+                } footer: {
+                    Text(L("Kick translates the titles of lives into the app language."))
                 }
                 .listRowBackground(Theme.card)
                 Section {
@@ -179,7 +186,7 @@ struct SettingsView: View {
     }
 
     private var playback: some View {
-        Section(L("Playback")) {
+        Section {
             Picker(selection: $settings.maxQuality) {
                 Text(L("Auto")).tag(0)
                 Text("1080p").tag(1080)
@@ -196,6 +203,13 @@ struct SettingsView: View {
             Toggle(isOn: $settings.autoPiP) {
                 SettingLabel(title: L("Picture in picture when leaving the app"), symbol: "pip.fill", color: .blue)
             }
+            Toggle(isOn: $settings.autoCaptions) {
+                SettingLabel(title: L("Subtitles in the app language"), symbol: "captions.bubble.fill", color: .teal)
+            }
+        } header: {
+            Text(L("Playback"))
+        } footer: {
+            Text(L("Turns on Kick's automatic subtitles when the stream has them in the app language."))
         }
         .listRowBackground(Theme.card)
     }

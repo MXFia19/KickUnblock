@@ -132,9 +132,12 @@ struct KCategory: Codable, Hashable, Identifiable {
     let banner: KImage?
     let tags: [String]?
     let category: KCategoryParent?
+    /// Fiche détaillée seulement (KickAPI.category).
+    let followersCount: Int?
+    let description: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, slug, viewers, banner, tags, category
+        case id, name, slug, viewers, banner, tags, category, followersCount, description
     }
 
     init(from decoder: Decoder) throws {
@@ -150,6 +153,8 @@ struct KCategory: Codable, Hashable, Identifiable {
         banner = c.lenient(KImage.self, .banner)
         tags = c.lenient([String].self, .tags)
         category = c.lenient(KCategoryParent.self, .category)
+        followersCount = c.lenient(FlexInt.self, .followersCount)?.value
+        description = c.lenient(String.self, .description)
     }
 }
 
@@ -191,29 +196,81 @@ struct KUser: Decodable, Hashable {
     var avatar: URL? { KImage.firstURL(avatarString) }
 }
 
+/// Chaîne d'un direct : `user` dans la liste de kick.com, `username` et
+/// `profile_pic` dans celle de web.kick.com.
 struct KChannelLite: Decodable, Hashable {
     let id: Int
     let slug: String
     let user: KUser?
+    let username: String?
+    let profilePic: String?
 }
 
-/// Un direct de la liste des lives (accueil, catégorie).
+/// Un direct de la liste des lives (accueil, catégorie). Deux formes :
+/// kick.com (`session_title`, `categories`, id du direct en nombre) et
+/// web.kick.com (`title`, `translated_title`, `category`, id en texte).
 struct KLive: Decodable, Hashable, Identifiable {
+    /// Id du direct (kick.com) ou de la chaîne (web.kick.com) : sert à
+    /// écarter les doublons d'une liste.
     let id: Int
     let channelId: Int?
     let sessionTitle: String?
+    /// Titre traduit par Kick dans la langue de l'app (vide s'il n'y en a pas).
+    let translatedTitle: String?
     let viewerCount: Int?
     let startTime: String?
     let language: String?
     let isMature: Bool?
     let thumbnail: KImage?
-    let categories: LossyArray<KCategory>?
+    let categories: [KCategory]
     let channel: KChannelLite?
 
+    enum CodingKeys: String, CodingKey {
+        case id, channelId, sessionTitle, title, translatedTitle, viewerCount, startTime, language, isMature
+        case thumbnail, categories, category, channel
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let channel = c.lenient(KChannelLite.self, .channel)
+        self.channel = channel
+        if let number = c.lenient(Int.self, .id) {
+            id = number
+        } else if let number = channel?.id {
+            id = number
+        } else {
+            throw DecodingError.dataCorruptedError(forKey: .id, in: c, debugDescription: "Direct sans identifiant")
+        }
+        channelId = c.lenient(Int.self, .channelId) ?? channel?.id
+        sessionTitle = c.lenient(String.self, .sessionTitle) ?? c.lenient(String.self, .title)
+        translatedTitle = c.lenient(String.self, .translatedTitle)
+        viewerCount = c.lenient(FlexInt.self, .viewerCount)?.value
+        startTime = c.lenient(String.self, .startTime)
+        language = c.lenient(String.self, .language)
+        isMature = c.lenient(Bool.self, .isMature)
+        thumbnail = c.lenient(KImage.self, .thumbnail)
+        if let list = c.lenient(LossyArray<KCategory>.self, .categories)?.items, !list.isEmpty {
+            categories = list
+        } else if let one = c.lenient(KCategory.self, .category) {
+            categories = [one]
+        } else {
+            categories = []
+        }
+    }
+
     var slug: String { channel?.slug ?? "" }
-    var name: String { channel?.user?.username ?? channel?.slug ?? "" }
-    var category: KCategory? { categories?.items.first }
+    var name: String { channel?.user?.username ?? channel?.username ?? channel?.slug ?? "" }
+    var avatar: URL? { channel?.user?.avatar ?? KImage.firstURL(channel?.profilePic) }
+    var category: KCategory? { categories.first }
     var started: Date? { KDate.parse(startTime) }
+
+    /// Titre affiché : traduit par Kick si le réglage le demande.
+    func title(translated: Bool) -> String {
+        if translated, let text = translatedTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            return text
+        }
+        return sessionTitle ?? ""
+    }
 }
 
 /// Page de résultats (lives, catégories).
@@ -397,9 +454,10 @@ struct KClip: Codable, Hashable, Identifiable {
     let createdAt: String?
     let channel: KClipChannel?
     let category: KCategory?
+    let isMature: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, videoUrl, clipUrl, thumbnailUrl, duration, views, createdAt, channel, category
+        case id, title, videoUrl, clipUrl, thumbnailUrl, duration, views, createdAt, channel, category, isMature
     }
 
     init(from decoder: Decoder) throws {
@@ -414,6 +472,7 @@ struct KClip: Codable, Hashable, Identifiable {
         createdAt = c.lenient(String.self, .createdAt)
         channel = c.lenient(KClipChannel.self, .channel)
         category = c.lenient(KCategory.self, .category)
+        isMature = c.lenient(Bool.self, .isMature)
     }
 
     var thumbnail: URL? { KImage.firstURL(thumbnailUrl) }

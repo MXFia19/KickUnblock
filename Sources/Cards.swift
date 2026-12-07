@@ -5,6 +5,7 @@ import SwiftUI
 /// Carte d'un direct (grilles) : miniature, puis chaîne, titre, catégorie.
 struct LiveCard: View {
     let live: KLive
+    @ObservedObject private var settings = Settings.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -24,9 +25,9 @@ struct LiveCard: View {
                     }
                 }
             HStack(alignment: .top, spacing: 10) {
-                Avatar(url: live.channel?.user?.avatar, size: 38)
+                Avatar(url: live.avatar, size: 38)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(live.sessionTitle ?? "")
+                    Text(live.title(translated: settings.translateTitles))
                         .font(Theme.cardTitle)
                         .lineLimit(2)
                     Text(live.name)
@@ -48,6 +49,7 @@ struct LiveCard: View {
 /// Grande carte de la une (accueil) : image pleine, texte posé dessus.
 struct FeaturedCard: View {
     let live: KLive
+    @ObservedObject private var settings = Settings.shared
 
     var body: some View {
         Thumb(url: live.thumbnail?.best, radius: 20)
@@ -64,11 +66,11 @@ struct FeaturedCard: View {
             }
             .overlay(alignment: .bottomLeading) {
                 HStack(spacing: 10) {
-                    Avatar(url: live.channel?.user?.avatar, size: 42, live: true)
+                    Avatar(url: live.avatar, size: 42, live: true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(live.name)
                             .font(.headline)
-                        Text(live.sessionTitle ?? "")
+                        Text(live.title(translated: settings.translateTitles))
                             .font(.subheadline)
                             .lineLimit(1)
                             .foregroundColor(.white.opacity(0.85))
