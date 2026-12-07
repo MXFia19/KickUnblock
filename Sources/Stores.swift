@@ -21,11 +21,18 @@ enum Saved {
     }
 }
 
-/// Chaînes suivies, gardées sur l'iPhone (pseudos en minuscules).
+/// Chaînes suivies (pseudos en minuscules). Sans compte : gardées sur
+/// l'iPhone. Connecté : celles du compte Kick, suivies et quittées sur Kick ;
+/// la liste de l'iPhone est mise de côté et revient à la déconnexion.
 final class Follows: ObservableObject {
     static let shared = Follows()
     static let key = "follows"
+    private static let localKey = "follows.local"
     @Published private(set) var slugs: [String]
+    /// Échec d'une action sur Kick (affiché par RootView).
+    @Published var error: String?
+    @Published private(set) var syncing = false
+    @Published private(set) var importing = false
 
     init() {
         slugs = UserDefaults.standard.stringArray(forKey: Follows.key) ?? []
@@ -33,10 +40,82 @@ final class Follows: ObservableObject {
 
     func isFollowed(_ slug: String) -> Bool { slugs.contains(slug.lowercased()) }
 
+    private func store(_ list: [String]) {
+        slugs = list
+        UserDefaults.standard.set(list, forKey: Follows.key)
+    }
+
+    private func apply(_ slug: String, follow: Bool) {
+        var list = slugs.filter { $0 != slug }
+        if follow { list.insert(slug, at: 0) }
+        store(list)
+    }
+
     func toggle(_ slug: String) {
         let s = slug.lowercased()
-        if let i = slugs.firstIndex(of: s) { slugs.remove(at: i) } else { slugs.insert(s, at: 0) }
-        UserDefaults.standard.set(slugs, forKey: Follows.key)
+        let follow = !isFollowed(s)
+        apply(s, follow: follow)
+        guard SessionToken.current != nil else { return }
+        Task { @MainActor in
+            do {
+                if follow { try await KickAPI.follow(s) } else { try await KickAPI.unfollow(s) }
+            } catch {
+                // Refusé par Kick : la liste revient comme avant.
+                self.apply(s, follow: !follow)
+                self.error = L("Kick did not update this follow: %@", KickAPI.message(error))
+            }
+        }
+    }
+
+    // MARK: Compte Kick
+
+    /// Chaînes de l'iPhone qui ne sont pas suivies sur Kick.
+    var localOnly: [String] {
+        let local = UserDefaults.standard.stringArray(forKey: Follows.localKey) ?? []
+        return local.filter { !slugs.contains($0) }
+    }
+
+    @MainActor
+    func signedIn() async {
+        if UserDefaults.standard.stringArray(forKey: Follows.localKey) == nil {
+            UserDefaults.standard.set(slugs, forKey: Follows.localKey)
+        }
+        await syncFromKick()
+    }
+
+    @MainActor
+    func syncFromKick() async {
+        guard SessionToken.current != nil, !syncing else { return }
+        syncing = true
+        defer { syncing = false }
+        // En cas d'échec, la dernière liste reste affichée.
+        if let list = try? await KickAPI.followedSlugs() {
+            store(list)
+        }
+    }
+
+    func signedOut() {
+        let local = UserDefaults.standard.stringArray(forKey: Follows.localKey)
+        UserDefaults.standard.removeObject(forKey: Follows.localKey)
+        store(local ?? [])
+    }
+
+    /// Suit sur Kick les chaînes suivies sur l'iPhone, une par une.
+    @MainActor
+    func importLocal() async {
+        guard SessionToken.current != nil, !importing else { return }
+        importing = true
+        defer { importing = false }
+        for slug in localOnly {
+            do {
+                try await KickAPI.follow(slug)
+                apply(slug, follow: true)
+            } catch {
+                self.error = L("Kick did not follow %@: %@", slug, KickAPI.message(error))
+                return
+            }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+        }
     }
 }
 

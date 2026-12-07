@@ -57,6 +57,7 @@ struct ChatLine: Identifiable, Hashable {
     let reply: KReply?
     let date: Date?
     let system: Bool
+    let threadParentId: String?
 
     init(_ message: KChatMessage, emotes: [String: ThirdPartyEmote]) {
         id = message.id
@@ -69,6 +70,7 @@ struct ChatLine: Identifiable, Hashable {
         reply = message.reply
         date = message.date
         system = false
+        threadParentId = message.threadParentId
     }
 
     /// Annonce (abonnement, cadeau, host).
@@ -83,6 +85,7 @@ struct ChatLine: Identifiable, Hashable {
         reply = nil
         date = Date()
         system = true
+        threadParentId = nil
     }
 
     private init(copy line: ChatLine, tokens: [ChatToken]) {
@@ -96,6 +99,7 @@ struct ChatLine: Identifiable, Hashable {
         reply = line.reply
         date = line.date
         system = line.system
+        threadParentId = line.threadParentId
     }
 
     func tokenized(_ emotes: [String: ThirdPartyEmote]) -> ChatLine {
@@ -174,6 +178,19 @@ final class ChatModel: ObservableObject {
     @Published private(set) var lines: [ChatLine] = []
     @Published private(set) var status = Status.idle
     @Published private(set) var error: String?
+    /// Message épinglé par la chaîne.
+    @Published private(set) var pinned: KPinned?
+    /// Sondage en cours (ou ses résultats, encore affichés un moment).
+    @Published private(set) var poll: KPoll?
+    // Écrire dans le chat (compte Kick connecté)
+    @Published private(set) var chatroomId: Int?
+    @Published private(set) var slug: String?
+    @Published var replyTo: ChatLine?
+    @Published private(set) var sending = false
+    /// Échec d'un envoi, d'un vote ou d'un achat de récompense.
+    @Published var actionError: String?
+    /// Points de chaîne du compte.
+    @Published private(set) var points: Int?
     /// Faux quand on lit plus haut dans le chat : on garde alors plus de messages.
     var following = true
 
@@ -184,6 +201,7 @@ final class ChatModel: ObservableObject {
     private var flushTask: Task<Void, Never>?
     private var task: Task<Void, Never>?
     private var emoteTask: Task<Void, Never>?
+    private var pollTask: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
 
     // Relecture d'une VOD
@@ -199,10 +217,12 @@ final class ChatModel: ObservableObject {
 
     // MARK: Direct
 
-    func startLive(channelId: Int, chatroomId: Int?, broadcasterId: Int?) {
+    func startLive(channelId: Int, chatroomId: Int?, broadcasterId: Int?, slug: String? = nil) {
         stop()
         clear()
         status = .connecting
+        self.chatroomId = chatroomId
+        self.slug = slug
         loadEmotes(broadcasterId)
         task = Task { [weak self] in
             await self?.runLive(channelId: channelId, chatroomId: chatroomId)
@@ -211,6 +231,8 @@ final class ChatModel: ObservableObject {
 
     private func runLive(channelId: Int, chatroomId: Int?) async {
         await loadHistory(channelId)
+        await loadPoll()
+        await loadPoints()
         guard let chatroomId else {
             await poll(channelId)
             return
@@ -316,6 +338,14 @@ final class ChatModel: ObservableObject {
         case #"App\Events\ChatroomClearEvent"#:
             pending.removeAll()
             lines.removeAll()
+        case #"App\Events\PinnedMessageCreatedEvent"#:
+            if let event = try? decoder.decode(KPinned.self, from: data) { pinned = event }
+        case #"App\Events\PinnedMessageDeletedEvent"#:
+            pinned = nil
+        case #"App\Events\PollUpdateEvent"#:
+            if let event = try? decoder.decode(KPollResponse.self, from: data), let poll = event.poll { show(poll) }
+        case #"App\Events\PollDeleteEvent"#:
+            hidePoll()
         case #"App\Events\SubscriptionEvent"#:
             guard settings.subAlerts, let event = try? decoder.decode(PusherSub.self, from: data),
                   let name = event.username else { return }
@@ -343,6 +373,7 @@ final class ChatModel: ObservableObject {
     /// Derniers messages (deux pages), affichés tout de suite.
     private func loadHistory(_ channelId: Int) async {
         guard let first = try? await KickAPI.messages(channelId: channelId) else { return }
+        pinned = first.pinned
         var all = first.messages
         if lines.isEmpty, let cursor = first.cursor,
            let second = try? await KickAPI.messages(channelId: channelId, cursor: cursor) {
@@ -359,6 +390,7 @@ final class ChatModel: ObservableObject {
             do {
                 let page = try await KickAPI.messages(channelId: channelId)
                 receive(page.messages, onlyNewer: true)
+                if pinned?.message.id != page.pinned?.message.id { pinned = page.pinned }
                 error = nil
             } catch {
                 if !Task.isCancelled { self.error = KickAPI.message(error) }
@@ -402,6 +434,78 @@ final class ChatModel: ObservableObject {
         let limit = following ? 250 : 800
         if lines.count > limit { lines.removeFirst(lines.count - limit) }
         if seen.count > 6000 { seen = Set(lines.map(\.id)) }
+    }
+
+    // MARK: Écrire, sondages, points (compte Kick)
+
+    /// Envoie un message, ou une réponse à `replyTo`. Vrai si Kick l'a accepté.
+    func send(_ text: String) async -> Bool {
+        let content = text
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let chatroomId, !content.isEmpty, !sending else { return false }
+        sending = true
+        defer { sending = false }
+        do {
+            let message = try await KickAPI.sendMessage(chatroomId: chatroomId, content: String(content.prefix(500)), replyTo: replyTo)
+            replyTo = nil
+            actionError = nil
+            if let message { receive([message], onlyNewer: false) }
+            return true
+        } catch {
+            actionError = KickAPI.message(error)
+            return false
+        }
+    }
+
+    private func loadPoll() async {
+        guard let slug, let found = try? await KickAPI.poll(slug), !Task.isCancelled else { return }
+        show(found)
+    }
+
+    /// Sondage reçu ; le vote déjà fait est gardé (Pusher ne le connaît pas).
+    private func show(_ new: KPoll) {
+        var poll = new
+        if let old = self.poll, old.title == poll.title, old.hasVoted, !poll.hasVoted {
+            poll.hasVoted = true
+            poll.votedOptionId = old.votedOptionId
+        }
+        self.poll = poll
+        pollTask?.cancel()
+        let delay = max(0, poll.hides.timeIntervalSinceNow)
+        pollTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            if !Task.isCancelled { self?.poll = nil }
+        }
+    }
+
+    func hidePoll() {
+        pollTask?.cancel()
+        pollTask = nil
+        poll = nil
+    }
+
+    func vote(_ option: Int) async {
+        guard let slug, var current = poll, !current.hasVoted, current.ends > Date() else { return }
+        let before = current
+        current.hasVoted = true
+        current.votedOptionId = option
+        if let i = current.options.firstIndex(where: { $0.id == option }) { current.options[i].votes += 1 }
+        poll = current
+        do {
+            try await KickAPI.vote(slug, option: option)
+        } catch {
+            if poll?.title == before.title { poll = before }
+            actionError = KickAPI.message(error)
+        }
+    }
+
+    func loadPoints() async {
+        guard let slug, SessionToken.current != nil else {
+            points = nil
+            return
+        }
+        if let value = try? await KickAPI.points(slug), !Task.isCancelled { points = value }
     }
 
     // MARK: Filtres
@@ -532,6 +636,13 @@ final class ChatModel: ObservableObject {
         seen = []
         recent = [:]
         error = nil
+        pinned = nil
+        poll = nil
+        replyTo = nil
+        actionError = nil
+        points = nil
+        chatroomId = nil
+        slug = nil
     }
 
     func stop() {
@@ -539,6 +650,8 @@ final class ChatModel: ObservableObject {
         task = nil
         emoteTask?.cancel()
         emoteTask = nil
+        pollTask?.cancel()
+        pollTask = nil
         flushTask?.cancel()
         flushTask = nil
         socket?.cancel(with: .goingAway, reason: nil)

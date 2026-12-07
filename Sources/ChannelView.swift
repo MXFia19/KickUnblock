@@ -135,7 +135,11 @@ struct ChannelView: View {
     @ObservedObject private var follows = Follows.shared
     @ObservedObject private var multi = MultiView.shared
     @ObservedObject private var savedClips = SavedClips.shared
+    @ObservedObject private var account = Account.shared
     @State private var tab = ChannelTab.vods
+    /// Ce que Kick sait du compte connecté sur cette chaîne.
+    @State private var me: KChannelMe?
+    @State private var webPage: WebPage?
     private let clipColumns = [GridItem(.adaptive(minimum: 160), spacing: 12)]
 
     init(slug: String) {
@@ -157,6 +161,11 @@ struct ChannelView: View {
                         }
                         .padding(.top, -44)
                         identity(channel)
+                        if let ban = me?.banned {
+                            Label(banText(ban), systemImage: "nosign")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundColor(.orange)
+                        }
                         if channel.isLive, let live = channel.livestream {
                             liveCard(channel, live)
                         }
@@ -199,7 +208,14 @@ struct ChannelView: View {
         .task {
             if model.channel == nil { await model.load() }
         }
-        .refreshable { await model.load() }
+        .task(id: account.signedIn) { await loadMe() }
+        .refreshable {
+            await model.load()
+            await loadMe()
+        }
+        .sheet(item: $webPage) { page in
+            WebSheet(page: page)
+        }
         .onChange(of: model.clipSort) { _ in
             Task { await model.reloadClips() }
         }
@@ -252,6 +268,16 @@ struct ChannelView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(L("Share"))
             }
+            if account.signedIn {
+                let subscribed = me?.subscribed == true
+                Button {
+                    webPage = WebPage.kick(KickAPI.segment(channel.slug))
+                } label: {
+                    CircleIcon(systemImage: subscribed ? "star.fill" : "star", tint: subscribed ? Theme.accent : .primary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L("Subscribe or gift subs on kick.com"))
+            }
             let followed = follows.isFollowed(channel.slug)
             Button {
                 follows.toggle(channel.slug)
@@ -260,6 +286,21 @@ struct ChannelView: View {
             }
             .buttonStyle(PillButtonStyle(filled: !followed))
         }
+    }
+
+    private func loadMe() async {
+        if account.signedIn {
+            me = try? await KickAPI.channelMe(slug)
+        } else {
+            me = nil
+        }
+    }
+
+    private func banText(_ ban: KChannelMe.Ban) -> String {
+        if ban.permanent != true, let until = ban.until {
+            return L("You are banned from this chat until %@.", Fmt.dateTime(until))
+        }
+        return L("You are banned from this chat.")
     }
 
     private func identity(_ channel: KChannel) -> some View {
@@ -279,6 +320,7 @@ struct ChannelView: View {
             Text(Fmt.joined([
                 channel.followersCount.map { L("%@ followers", Fmt.count($0.value)) },
                 channel.isLive ? L("Live now") : L("Offline"),
+                me?.subscribed == true ? L("Subscribed") : nil,
             ]))
             .font(.subheadline)
             .foregroundStyle(.secondary)

@@ -153,7 +153,11 @@ struct FollowsView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 90)
             }
-            .refreshable { await model.load(follows.slugs) }
+            .refreshable {
+                // Connecté : la liste du compte Kick est relue d'abord.
+                await follows.syncFromKick()
+                await model.load(follows.slugs)
+            }
             .pageBackground()
             .toolbar(.hidden, for: .navigationBar)
             .kickRoutes()

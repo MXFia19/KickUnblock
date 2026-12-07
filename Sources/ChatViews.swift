@@ -7,13 +7,20 @@ struct ChatView: View {
     @ObservedObject var model: ChatModel
     var overlay = false
     @ObservedObject private var settings = Settings.shared
+    @ObservedObject private var account = Account.shared
     @State private var atBottom = true
+    @State private var showLogin = false
+
+    /// Chat d'un direct où l'on peut écrire (pas une relecture).
+    private var writable: Bool { model.chatroomId != nil && model.status != .replay && model.status != .idle }
+    private var canWrite: Bool { writable && account.signedIn }
 
     var body: some View {
         VStack(spacing: 0) {
             if !overlay {
                 header
                 Divider().opacity(0.5)
+                extras
             }
             ScrollViewReader { proxy in
                 ScrollView {
@@ -71,6 +78,30 @@ struct ChatView: View {
                     }
                 }
             }
+            if !overlay && canWrite {
+                ChatInputBar(model: model)
+            }
+        }
+        .sheet(isPresented: $showLogin) {
+            LoginView()
+        }
+    }
+
+    /// Message épinglé et sondage, au-dessus des messages.
+    @ViewBuilder
+    private var extras: some View {
+        let pinned = model.pinned.flatMap { item -> KPinned? in (item.finish ?? .distantFuture) > Date() ? item : nil }
+        if pinned != nil || model.poll != nil {
+            VStack(spacing: 8) {
+                if let pinned {
+                    PinnedBanner(pinned: pinned, fontSize: settings.chatFontSize)
+                }
+                if let poll = model.poll {
+                    PollCard(model: model, poll: poll, canVote: account.signedIn)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
         }
     }
 
@@ -90,6 +121,16 @@ struct ChatView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
             Spacer()
+            if writable && !account.signedIn {
+                Button {
+                    showLogin = true
+                } label: {
+                    Label(L("Sign in to chat"), systemImage: "person.crop.circle.badge.plus")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(Theme.accent)
+                }
+                .buttonStyle(.plain)
+            }
             if !settings.blockedUsers.isEmpty || !settings.blockedWords.isEmpty {
                 Image(systemName: "line.3.horizontal.decrease.circle")
                     .font(.caption)
@@ -122,6 +163,13 @@ struct ChatView: View {
     @ViewBuilder
     private func menu(_ line: ChatLine) -> some View {
         if !overlay && !line.system {
+            if canWrite {
+                Button {
+                    model.replyTo = line
+                } label: {
+                    Label(L("Reply"), systemImage: "arrowshape.turn.up.left")
+                }
+            }
             Button {
                 UIPasteboard.general.string = ChatToken.plain(line.text)
             } label: {

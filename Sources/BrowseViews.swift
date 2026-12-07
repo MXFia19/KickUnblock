@@ -519,6 +519,15 @@ struct BrowseView: View {
                 )
             }
             .buttonStyle(.plain)
+            Divider().opacity(0.4)
+            NavigationLink(value: Route.drops) {
+                DiscoverRow(
+                    title: L("Drops"),
+                    subtitle: L("Game rewards for watching streams"),
+                    systemImage: "shippingbox.fill"
+                )
+            }
+            .buttonStyle(.plain)
         }
         .card(padding: 10)
     }

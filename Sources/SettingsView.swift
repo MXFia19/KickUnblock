@@ -23,6 +23,11 @@ struct SettingsView: View {
     @ObservedObject private var settings = Settings.shared
     @ObservedObject private var history = History.shared
     @ObservedObject private var searches = SearchHistory.shared
+    @ObservedObject private var account = Account.shared
+    @ObservedObject private var follows = Follows.shared
+    @State private var showLogin = false
+    @State private var confirmSignOut = false
+    @State private var webPage: WebPage?
 
     private var version: String {
         let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
@@ -64,6 +69,7 @@ struct SettingsView: View {
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 0, leading: 2, bottom: 4, trailing: 2))
 
+                accountSection
                 appearance
                 playback
                 chat
@@ -125,11 +131,97 @@ struct SettingsView: View {
             .pageBackground()
             .toolbar(.hidden, for: .navigationBar)
             .kickRoutes()
+            .sheet(item: $webPage) { page in
+                WebSheet(page: page)
+            }
+            .confirmationDialog(L("Sign out of Kick?"), isPresented: $confirmSignOut, titleVisibility: .visible) {
+                Button(L("Sign out"), role: .destructive) { account.signOut() }
+                Button(L("Cancel"), role: .cancel) {}
+            } message: {
+                Text(L("The channels you followed on this iPhone before signing in come back."))
+            }
         }
         .themedTabBar()
+        .sheet(isPresented: $showLogin) {
+            LoginView()
+        }
     }
 
     // MARK: Sections
+
+    /// Compte Kick : connexion sur kick.com dans l'app, ou compte connecté.
+    private var accountSection: some View {
+        Section {
+            if account.signedIn {
+                HStack(spacing: 12) {
+                    Avatar(url: account.user?.avatar, size: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(account.name).font(.headline)
+                        if let kicks = account.kicks {
+                            Text(L("%@ Kicks", Fmt.count(kicks)))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if follows.syncing || follows.importing { ProgressView() }
+                }
+                if let slug = account.user?.slug, !slug.isEmpty {
+                    NavigationLink(value: Route.channel(slug)) {
+                        SettingLabel(title: L("My channel"), symbol: "person.fill")
+                    }
+                }
+                NavigationLink(value: Route.drops) {
+                    SettingLabel(title: L("Drops"), symbol: "shippingbox.fill", color: .purple)
+                }
+                let local = follows.localOnly
+                if !local.isEmpty {
+                    Button {
+                        Task { await follows.importLocal() }
+                    } label: {
+                        SettingLabel(
+                            title: L("Follow on Kick the %d channels followed on this iPhone", local.count),
+                            symbol: "square.and.arrow.down.fill",
+                            color: .pink
+                        )
+                        .foregroundColor(.primary)
+                    }
+                    .disabled(follows.importing)
+                }
+                Button {
+                    webPage = WebPage.kick("transactions/subscriptions")
+                } label: {
+                    SettingLabel(title: L("My subscriptions"), symbol: "star.fill", color: .yellow)
+                        .foregroundColor(.primary)
+                }
+                Button {
+                    webPage = WebPage.kick("settings/profile")
+                } label: {
+                    SettingLabel(title: L("Kick account settings"), symbol: "person.crop.circle", color: .gray)
+                        .foregroundColor(.primary)
+                }
+                Button(role: .destructive) {
+                    confirmSignOut = true
+                } label: {
+                    SettingLabel(title: L("Sign out"), symbol: "rectangle.portrait.and.arrow.right", color: .red)
+                }
+            } else {
+                Button {
+                    showLogin = true
+                } label: {
+                    SettingLabel(title: L("Sign in to Kick"), symbol: "person.crop.circle.badge.plus")
+                        .foregroundColor(.primary)
+                }
+            }
+        } header: {
+            Text(L("Kick account"))
+        } footer: {
+            Text(account.signedIn
+                ? L("Follows, chat, polls, channel points and drops use your Kick account. The session is kept in the iOS keychain of this iPhone.")
+                : L("Optional. Sign in on kick.com inside the app to chat, follow channels with your account, vote in polls, use channel points and claim drops. The app never sees your password."))
+        }
+        .listRowBackground(Theme.card)
+    }
 
     private var appearance: some View {
         Section(L("Appearance")) {

@@ -495,14 +495,17 @@ struct KMessagesResponse: Decodable {
 struct KMessagesData: Decodable {
     let messages: [KChatMessage]
     let cursor: String?
+    /// Message épinglé du chat (dernière page seulement).
+    let pinned: KPinned?
 
     enum CodingKeys: String, CodingKey {
-        case messages, cursor
+        case messages, cursor, pinnedMessage
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         messages = (try? c.decode(LossyArray<KChatMessage>.self, forKey: .messages))?.items ?? []
+        pinned = c.lenient(KPinned.self, .pinnedMessage)
         if let text = c.lenient(String.self, .cursor) {
             cursor = text
         } else if let number = c.lenient(Int64.self, .cursor) {
@@ -529,9 +532,11 @@ struct KChatMessage: Decodable, Hashable, Identifiable {
     let sender: KSender?
     let reply: KReply?
     let date: Date?
+    /// Premier message du fil de réponses (envoi d'une réponse).
+    let threadParentId: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, content, createdAt, type, sender, metadata
+        case id, content, createdAt, type, sender, metadata, threadParentId
     }
 
     private struct Meta: Decodable {
@@ -549,6 +554,7 @@ struct KChatMessage: Decodable, Hashable, Identifiable {
         self.sender = sender
         self.reply = reply
         self.date = KDate.parse(createdAt)
+        self.threadParentId = nil
     }
 
     init(from decoder: Decoder) throws {
@@ -559,6 +565,7 @@ struct KChatMessage: Decodable, Hashable, Identifiable {
         type = c.lenient(String.self, .type)
         sender = c.lenient(KSender.self, .sender)
         date = KDate.parse(createdAt)
+        threadParentId = c.lenient(String.self, .threadParentId)
         var meta: Meta?
         if let text = c.lenient(String.self, .metadata), let data = text.data(using: .utf8) {
             let d = JSONDecoder()

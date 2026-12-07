@@ -5,6 +5,12 @@ enum KickError: LocalizedError {
     case http(Int)
     case decoding
     case noVideo
+    /// Action qui demande un compte, sans connexion.
+    case signedOut
+    /// Session refusée par Kick (401).
+    case unauthorized
+    /// Refus expliqué par Kick (mode lent, chat réservé aux abonnés…).
+    case server(String)
 
     var errorDescription: String? {
         switch self {
@@ -12,6 +18,9 @@ enum KickError: LocalizedError {
         case .http(let code): return L("Kick returned an error (%d).", code)
         case .decoding: return L("Kick's response could not be read.")
         case .noVideo: return L("This VOD has no playable video.")
+        case .signedOut: return L("Sign in to Kick in Settings to do this.")
+        case .unauthorized: return L("Kick did not accept your session. Sign in again in Settings.")
+        case .server(let text): return text
         }
     }
 }
@@ -40,8 +49,13 @@ enum KickAPI {
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
-    /// Réponse JSON d'une adresse complète (kick.com, web.kick.com, 7tv.io).
-    static func fetch<T: Decodable>(_ url: URL, method: String = "GET", body: Data? = nil) async throws -> T {
+    /// Hôtes à qui le jeton de session peut être envoyé.
+    private static let sessionHosts: Set<String> = ["kick.com", "web.kick.com"]
+
+    /// Corps d'une réponse réussie. `token` : session de l'utilisateur
+    /// (« Authorization: Bearer », comme le site de Kick), envoyée seulement
+    /// à kick.com et web.kick.com.
+    static func send(_ url: URL, method: String = "GET", body: Data? = nil, token: String? = nil) async throws -> Data {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -49,10 +63,27 @@ enum KickAPI {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
+        if let token {
+            guard let host = url.host?.lowercased(), sessionHosts.contains(host) else { throw KickError.http(0) }
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
         let (data, response) = try await session.data(for: request)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if (200..<300).contains(code) { return data }
+        if token != nil {
+            if code == 401 {
+                Task { @MainActor in Account.shared.sessionRejected() }
+                throw KickError.unauthorized
+            }
+            if let text = serverMessage(data) { throw KickError.server(text) }
+        }
         if code == 403 { throw KickError.refused }
-        guard (200..<300).contains(code) else { throw KickError.http(code) }
+        throw KickError.http(code)
+    }
+
+    /// Réponse JSON d'une adresse complète (kick.com, web.kick.com, 7tv.io).
+    static func fetch<T: Decodable>(_ url: URL, method: String = "GET", body: Data? = nil, token: String? = nil) async throws -> T {
+        let data = try await send(url, method: method, body: body, token: token)
         do {
             return try decoder.decode(T.self, from: data)
         } catch {
@@ -60,7 +91,7 @@ enum KickAPI {
         }
     }
 
-    static func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], host: String = "https://kick.com") async throws -> T {
+    static func address(_ path: String, query: [URLQueryItem] = [], host: String = "https://kick.com") throws -> URL {
         guard var comps = URLComponents(string: host + path) else { throw KickError.http(0) }
         if !query.isEmpty {
             comps.queryItems = query
@@ -68,7 +99,26 @@ enum KickAPI {
             comps.percentEncodedQuery = comps.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         }
         guard let url = comps.url else { throw KickError.http(0) }
-        return try await fetch(url)
+        return url
+    }
+
+    static func get<T: Decodable>(
+        _ path: String, query: [URLQueryItem] = [], host: String = "https://kick.com", token: String? = nil
+    ) async throws -> T {
+        try await fetch(address(path, query: query, host: host), token: token)
+    }
+
+    /// Message d'erreur lisible renvoyé par Kick (« status.message », « message »
+    /// ou « error »), s'il y en a un.
+    static func serverMessage(_ data: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let status = object["status"] as? [String: Any]
+        for value in [status?["message"], object["message"], object["error"]] {
+            if let text = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, text.count < 300 {
+                return text
+            }
+        }
+        return nil
     }
 
     /// Directs les plus regardés (toutes langues), ou ceux d'une catégorie.
@@ -162,11 +212,13 @@ enum KickAPI {
     /// Messages du chat d'une chaîne (id de la chaîne), du plus récent au plus
     /// ancien, 25 par page. `cursor` : microsecondes depuis 1970 ; donne les
     /// messages d'avant ce moment (relecture du chat des VODs).
-    static func messages(channelId: Int, cursor: String? = nil) async throws -> (messages: [KChatMessage], cursor: String?) {
+    static func messages(
+        channelId: Int, cursor: String? = nil
+    ) async throws -> (messages: [KChatMessage], cursor: String?, pinned: KPinned?) {
         var query: [URLQueryItem] = []
         if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
         let response: KMessagesResponse = try await get("/api/v2/channels/\(channelId)/messages", query: query)
-        return (response.data?.messages ?? [], response.data?.cursor)
+        return (response.data?.messages ?? [], response.data?.cursor, response.data?.pinned)
     }
 
     /// Clé et serveur Pusher du chat en temps réel, tels que Kick les donne à

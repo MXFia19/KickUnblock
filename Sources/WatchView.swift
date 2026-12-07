@@ -319,7 +319,9 @@ struct WatchView: View {
     @ObservedObject private var multi = MultiView.shared
     @ObservedObject private var follows = Follows.shared
     @ObservedObject private var savedClips = SavedClips.shared
+    @ObservedObject private var account = Account.shared
     @State private var wide = false
+    @State private var webPage: WebPage?
 
     private var isLive: Bool {
         if case .live = source { return true }
@@ -385,6 +387,9 @@ struct WatchView: View {
             chat.stop()
             if !PiPKeeper.shared.active { model.stop() }
         }
+        .sheet(item: $webPage) { page in
+            WebSheet(page: page)
+        }
     }
 
     /// Chat du direct en temps réel ; relecture pour une VOD ou un direct
@@ -400,7 +405,7 @@ struct WatchView: View {
             if model.rewound, let start = c.livestream?.started {
                 chat.startReplay(channelId: c.id, startedAt: start, broadcasterId: c.broadcasterId)
             } else {
-                chat.startLive(channelId: c.id, chatroomId: c.chatroom?.id, broadcasterId: c.broadcasterId)
+                chat.startLive(channelId: c.id, chatroomId: c.chatroom?.id, broadcasterId: c.broadcasterId, slug: c.slug)
             }
         case .vod(let vod, _):
             guard let channelId = vod.channelId ?? model.channel?.id, let start = vod.started else {
@@ -755,6 +760,13 @@ struct WatchView: View {
                         Label(multi.contains(slug) ? L("Remove from multi-view") : L("Add to multi-view"), systemImage: "rectangle.grid.2x2")
                     }
                     .disabled(!multi.contains(slug) && multi.slugs.count >= MultiView.limit)
+                }
+                if account.signedIn, let slug {
+                    Button {
+                        webPage = WebPage.kick(KickAPI.segment(slug))
+                    } label: {
+                        Label(L("Subscribe or gift subs on kick.com"), systemImage: "star")
+                    }
                 }
                 Menu {
                     Button(L("Off")) { model.setSleep(minutes: nil) }

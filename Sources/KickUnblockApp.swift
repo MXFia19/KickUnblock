@@ -68,6 +68,8 @@ struct RootView: View {
     @ObservedObject private var settings = Settings.shared
     @ObservedObject private var multi = MultiView.shared
     @ObservedObject private var router = AppRouter.shared
+    @ObservedObject private var account = Account.shared
+    @ObservedObject private var follows = Follows.shared
     @State private var tab = Settings.shared.startTab
     @State private var homePath = NavigationPath()
     @State private var showMulti = false
@@ -122,6 +124,25 @@ struct RootView: View {
             tab = .home
             homePath.append(Route.live(slug))
         }
+        // Compte Kick : session vérifiée, Kicks et chaînes suivies relus.
+        .task { await account.refresh() }
+        .alert(L("Kick account"), isPresented: alertShown) {
+            Button(L("OK"), role: .cancel) {}
+        } message: {
+            Text(follows.error ?? account.notice ?? "")
+        }
+    }
+
+    /// Échec d'une action sur Kick, ou session expirée.
+    private var alertShown: Binding<Bool> {
+        Binding(
+            get: { follows.error != nil || account.notice != nil },
+            set: { shown in
+                guard !shown else { return }
+                follows.error = nil
+                account.notice = nil
+            }
+        )
     }
 }
 
@@ -139,6 +160,7 @@ enum Route: Hashable {
     case events
     case event(KEvent)
     case leaderboard
+    case drops
 }
 
 struct RouteView: View {
@@ -158,6 +180,7 @@ struct RouteView: View {
         case .events: EventsView()
         case .event(let event): EventView(event: event)
         case .leaderboard: LeaderboardView()
+        case .drops: DropsView()
         }
     }
 }
