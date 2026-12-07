@@ -22,6 +22,14 @@
       "screenshots": [],
       "versions": [
         {
+          "version": "0.1.5",
+          "buildVersion": "5",
+          "date": "2026-12-07",
+          "localizedDescription": "- New video player with its own controls: ±10 s buttons and double tap to skip, progress bar, LIVE badge to catch up, quality, speed and subtitles menus, pinch to fill the screen, AirPlay and Picture in Picture\n- Fullscreen button that turns the iPhone to landscape, even with rotation lock on\n- The iOS player can still be chosen in Settings",
+          "downloadURL": "https://github.com/MXFia19/KickUnblock/releases/download/build-5/KickUnblock.ipa",
+          "size": 1622262
+        },
+        {
           "version": "0.1.4",
           "buildVersion": "4",
           "date": "2026-12-07",
@@ -58,10 +66,10 @@
         "entitlements": [],
         "privacy": {}
       },
-      "version": "0.1.4",
+      "version": "0.1.5",
       "versionDate": "2026-12-07",
-      "downloadURL": "https://github.com/MXFia19/KickUnblock/releases/download/build-4/KickUnblock.ipa",
-      "size": 1538160
+      "downloadURL": "https://github.com/MXFia19/KickUnblock/releases/download/build-5/KickUnblock.ipa",
+      "size": 1622262
     }
   ],
   "news": []
